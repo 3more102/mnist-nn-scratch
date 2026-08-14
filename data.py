@@ -1,0 +1,120 @@
+"""MNIST loading: download once, cache, normalise, split.
+
+The file fetched is the standard 11 MB `mnist.npz` bundle (60k train / 10k
+test, 28x28 uint8).  It is cached under `data/` so this only hits the network
+the first time.
+"""
+
+import os
+import urllib.request
+
+import numpy as np
+
+MIRRORS = [
+    "https://storage.googleapis.com/tensorflow/tf-keras-datasets/mnist.npz",
+    "https://s3.amazonaws.com/img-datasets/mnist.npz",
+]
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_CACHE = os.path.join(HERE, "data", "mnist.npz")
+
+
+def download(path=DEFAULT_CACHE):
+    """Fetch mnist.npz into `path` if it is not already there."""
+    if os.path.exists(path):
+        return path
+
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".part"
+    errors = []
+    for url in MIRRORS:
+        try:
+            print(f"downloading MNIST from {url} ...")
+            urllib.request.urlretrieve(url, tmp)
+            os.replace(tmp, path)
+            print(f"cached at {path} ({os.path.getsize(path) / 1e6:.1f} MB)")
+            return path
+        except Exception as exc:                       # try the next mirror
+            errors.append(f"{url}: {exc}")
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+    raise RuntimeError("could not download MNIST:\n  " + "\n  ".join(errors))
+
+
+def load(path=DEFAULT_CACHE, val_size=5000, seed=0, flatten=True,
+         dtype=np.float32):
+    """Return a dict of train / val / test splits, normalised.
+
+    Pixels are scaled to [0, 1] then standardised with the *training* mean and
+    std.  Using the training statistics on val and test is deliberate: at
+    inference time you do not get to see the test set's statistics, so
+    borrowing them would flatter the reported accuracy.
+    """
+    download(path)
+    raw = np.load(path)
+    x_train_full, y_train_full = raw["x_train"], raw["y_train"]
+    x_test, y_test = raw["x_test"], raw["y_test"]
+
+    # Shuffle before carving off a validation set — the raw file is not
+    # guaranteed to be class-balanced at the tail.
+    rng = np.random.default_rng(seed)
+    order = rng.permutation(len(x_train_full))
+    x_train_full, y_train_full = x_train_full[order], y_train_full[order]
+
+    if val_size > 0:
+        x_val, y_val = x_train_full[:val_size], y_train_full[:val_size]
+        x_train, y_train = x_train_full[val_size:], y_train_full[val_size:]
+    else:
+        x_val = np.empty((0,) + x_train_full.shape[1:], dtype=x_train_full.dtype)
+        y_val = np.empty(0, dtype=y_train_full.dtype)
+        x_train, y_train = x_train_full, y_train_full
+
+    def prep(x):
+        x = x.astype(dtype) / 255.0
+        # Conv layers want NCHW, so unflattened means (N, 1, 28, 28) — the
+        # single channel is explicit rather than implied.
+        return x.reshape(len(x), -1) if flatten else x[:, None, :, :]
+
+    x_train, x_val, x_test = prep(x_train), prep(x_val), prep(x_test)
+
+    mean = x_train.mean()
+    std = x_train.std()
+    x_train = (x_train - mean) / std
+    x_val = (x_val - mean) / std
+    x_test = (x_test - mean) / std
+
+    return {
+        "x_train": x_train, "y_train": y_train.astype(np.int64),
+        "x_val": x_val, "y_val": y_val.astype(np.int64),
+        "x_test": x_test, "y_test": y_test.astype(np.int64),
+        "mean": float(mean), "std": float(std),
+        "input_dim": int(x_train.shape[1]) if flatten else None,
+        "input_shape": [int(s) for s in x_train.shape[1:]],
+        # The image geometry, regardless of how the arrays are laid out — the
+        # augmenter needs it even when the model is being fed flat vectors.
+        "image_shape": [1, int(raw["x_train"].shape[1]),
+                        int(raw["x_train"].shape[2])],
+        "num_classes": 10,
+    }
+
+
+def batches(x, y, batch_size, rng, shuffle=True, drop_last=False):
+    """Yield (xb, yb) minibatches for one epoch."""
+    n = len(x)
+    idx = rng.permutation(n) if shuffle else np.arange(n)
+    stop = n - batch_size + 1 if drop_last else n
+    for start in range(0, stop, batch_size):
+        sel = idx[start:start + batch_size]
+        yield x[sel], y[sel]
+
+
+if __name__ == "__main__":
+    for flat in (True, False):
+        d = load(flatten=flat)
+        print(f"flatten={flat}")
+        for split in ("train", "val", "test"):
+            print(f"  {split:>5}: x={d['x_' + split].shape} "
+                  f"y={d['y_' + split].shape}")
+    print(f"normalised with mean={d['mean']:.4f} std={d['std']:.4f}")
+    print("train label counts:", np.bincount(d["y_train"]))

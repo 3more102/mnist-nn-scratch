@@ -1,0 +1,95 @@
+"""Optimizers and learning-rate schedules.
+
+Every optimizer takes the flat list of (param, grad) pairs from
+`Sequential.parameters()` and mutates the params in place.  State (momentum
+buffers, Adam moments) is indexed positionally, which is safe because
+`parameters()` returns a stable order.
+"""
+
+import numpy as np
+
+
+class SGD:
+    """Stochastic gradient descent with optional momentum / Nesterov."""
+
+    def __init__(self, params, lr=0.1, momentum=0.9, nesterov=False,
+                 weight_decay=0.0):
+        self.params = list(params)
+        self.lr = lr
+        self.momentum = momentum
+        self.nesterov = nesterov
+        self.weight_decay = weight_decay
+        self.vel = [np.zeros_like(p) for p, _ in self.params]
+
+    def step(self):
+        for i, (p, g) in enumerate(self.params):
+            d = g + self.weight_decay * p if self.weight_decay else g
+
+            if self.momentum:
+                v = self.vel[i]
+                v *= self.momentum
+                v += d
+                # Nesterov looks one step ahead: apply the momentum that is
+                # about to be applied anyway, then correct with the gradient.
+                d = d + self.momentum * v if self.nesterov else v
+
+            p -= self.lr * d
+
+
+class Adam:
+    """Adam with bias correction.
+
+    m and v start at zero, which biases both low for the first few steps; the
+    1 - beta**t divisions undo exactly that, which is why early steps are not
+    tiny.
+    """
+
+    def __init__(self, params, lr=1e-3, betas=(0.9, 0.999), eps=1e-8,
+                 weight_decay=0.0):
+        self.params = list(params)
+        self.lr = lr
+        self.b1, self.b2 = betas
+        self.eps = eps
+        self.weight_decay = weight_decay
+        self.m = [np.zeros_like(p) for p, _ in self.params]
+        self.v = [np.zeros_like(p) for p, _ in self.params]
+        self.t = 0
+
+    def step(self):
+        self.t += 1
+        bc1 = 1.0 - self.b1 ** self.t
+        bc2 = 1.0 - self.b2 ** self.t
+
+        for i, (p, g) in enumerate(self.params):
+            d = g + self.weight_decay * p if self.weight_decay else g
+
+            m, v = self.m[i], self.v[i]
+            m *= self.b1
+            m += (1.0 - self.b1) * d
+            v *= self.b2
+            v += (1.0 - self.b2) * (d * d)
+
+            p -= self.lr * (m / bc1) / (np.sqrt(v / bc2) + self.eps)
+
+
+class CosineSchedule:
+    """Cosine decay from `base_lr` to `min_lr`, with a linear warmup.
+
+    Warmup matters more than it looks: at step 0 Adam's variance estimate is
+    based on a single gradient, so a full-size step early can be wildly wrong.
+    """
+
+    def __init__(self, base_lr, total_steps, warmup_steps=0, min_lr=0.0):
+        self.base_lr = base_lr
+        self.total_steps = max(1, total_steps)
+        self.warmup_steps = warmup_steps
+        self.min_lr = min_lr
+
+    def __call__(self, step):
+        if self.warmup_steps and step < self.warmup_steps:
+            return self.base_lr * (step + 1) / self.warmup_steps
+        progress = (step - self.warmup_steps) / max(
+            1, self.total_steps - self.warmup_steps)
+        progress = min(1.0, max(0.0, progress))
+        cosine = 0.5 * (1.0 + np.cos(np.pi * progress))
+        return self.min_lr + (self.base_lr - self.min_lr) * cosine

@@ -1,0 +1,11 @@
+# MNIST cache — train.py re-downloads it on first run (11.5 MB)
+data/
+
+__pycache__/
+*.pyc
+
+# Trained weights are build artifacts, with one exception: cnn_aug.npz is the
+# model behind the headline number, and shipping it (870 KB) means the result
+# can be checked with one command instead of a 30-minute training run.
+checkpoints/*.npz
+!checkpoints/cnn_aug.npz

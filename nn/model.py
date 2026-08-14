@@ -1,0 +1,174 @@
+"""The Sequential container plus the MLP factory and checkpoint I/O."""
+
+import json
+
+import numpy as np
+
+from .conv import BatchNorm2d, Conv2d, Flatten, MaxPool2d
+from .layers import BatchNorm1d, Dense, Dropout, ReLU, Tanh
+
+ACTIVATIONS = {"relu": ReLU, "tanh": Tanh}
+
+
+class Sequential:
+    """Runs layers forward in order and backward in reverse."""
+
+    def __init__(self, *layers):
+        self.layers = list(layers)
+
+    def forward(self, x, training=True):
+        for layer in self.layers:
+            x = layer.forward(x, training=training)
+        return x
+
+    def backward(self, dout):
+        for layer in reversed(self.layers):
+            dout = layer.backward(dout)
+        return dout
+
+    def parameters(self):
+        """Flat, stably ordered list of (param, grad) pairs."""
+        return [pair for layer in self.layers for pair in layer.parameters()]
+
+    def num_parameters(self):
+        return sum(p.size for p, _ in self.parameters())
+
+    def predict(self, x, batch_size=1000):
+        """Argmax class ids, evaluated in eval mode and in chunks."""
+        out = np.empty(x.shape[0], dtype=np.int64)
+        for i in range(0, x.shape[0], batch_size):
+            chunk = x[i:i + batch_size]
+            out[i:i + batch_size] = self.forward(chunk, training=False).argmax(axis=1)
+        return out
+
+    # ---- checkpointing -------------------------------------------------
+
+    def state_dict(self):
+        state = {}
+        for i, layer in enumerate(self.layers):
+            for name, arr in layer.params.items():
+                state[f"{i}.p.{name}"] = arr
+            for name, arr in layer.buffers.items():
+                state[f"{i}.b.{name}"] = arr
+        return state
+
+    def load_state_dict(self, state):
+        for i, layer in enumerate(self.layers):
+            for name in layer.params:
+                layer.params[name][...] = state[f"{i}.p.{name}"]
+            for name in layer.buffers:
+                layer.buffers[name][...] = state[f"{i}.b.{name}"]
+
+    def __repr__(self):
+        inner = "\n  ".join(repr(l) for l in self.layers)
+        return f"Sequential(\n  {inner}\n)"
+
+
+def build_mlp(config, rng=None, dtype=np.float32):
+    """Build an MLP from a plain-dict config.
+
+    The config is stored alongside the weights in the checkpoint, so evaluation
+    can rebuild the exact architecture without being told about it.
+    """
+    rng = np.random.default_rng() if rng is None else rng
+    act_name = config.get("activation", "relu")
+    act = ACTIVATIONS[act_name]
+    init = "he" if act_name == "relu" else "xavier"
+
+    use_bn = bool(config.get("batchnorm"))
+
+    layers = []
+    prev = config["input_dim"]
+    for width in config["hidden"]:
+        # No bias when a norm follows — it would cancel out exactly.
+        layers.append(Dense(prev, width, init=init, bias=not use_bn, rng=rng,
+                            dtype=dtype))
+        if use_bn:
+            layers.append(BatchNorm1d(width, dtype=dtype))
+        layers.append(act())
+        if config.get("dropout", 0.0):
+            layers.append(Dropout(config["dropout"], rng=rng))
+        prev = width
+
+    layers.append(Dense(prev, config["num_classes"], init="xavier", rng=rng,
+                        dtype=dtype))
+    return Sequential(*layers)
+
+
+def build_cnn(config, rng=None, dtype=np.float32):
+    """Build a conv stack followed by a dense head.
+
+    Each block is Conv -> (BatchNorm) -> activation -> MaxPool(2), so the
+    spatial size halves per block while the channel count grows.  Kernels use
+    'same' padding (pad = k // 2), which keeps the pooling the only thing that
+    changes resolution — much easier to reason about than letting every conv
+    shave pixels off the border.
+    """
+    rng = np.random.default_rng() if rng is None else rng
+    act_name = config.get("activation", "relu")
+    act = ACTIVATIONS[act_name]
+    init = "he" if act_name == "relu" else "xavier"
+    use_bn = bool(config.get("batchnorm"))
+    kernel = config.get("kernel_size", 5)
+    pad = kernel // 2
+
+    channels_in, height, width = config["input_shape"]
+
+    layers = []
+    prev = channels_in
+    for out_ch in config["channels"]:
+        layers.append(Conv2d(prev, out_ch, kernel, padding=pad,
+                             bias=not use_bn, init=init, rng=rng, dtype=dtype))
+        if use_bn:
+            layers.append(BatchNorm2d(out_ch, dtype=dtype))
+        layers.append(act())
+        layers.append(MaxPool2d(2))
+        height, width = height // 2, width // 2
+        prev = out_ch
+
+    layers.append(Flatten())
+    features = prev * height * width
+
+    for hidden in config.get("fc_hidden", []):
+        layers.append(Dense(features, hidden, init=init, bias=not use_bn,
+                            rng=rng, dtype=dtype))
+        if use_bn:
+            layers.append(BatchNorm1d(hidden, dtype=dtype))
+        layers.append(act())
+        if config.get("dropout", 0.0):
+            layers.append(Dropout(config["dropout"], rng=rng))
+        features = hidden
+
+    layers.append(Dense(features, config["num_classes"], init="xavier",
+                        rng=rng, dtype=dtype))
+    return Sequential(*layers)
+
+
+BUILDERS = {"mlp": build_mlp, "cnn": build_cnn}
+
+
+def build_model(config, rng=None, dtype=np.float32):
+    """Dispatch on config['arch'].  Older checkpoints have no 'arch' key and
+    are all MLPs, so that is the default."""
+    arch = config.get("arch", "mlp")
+    if arch not in BUILDERS:
+        raise ValueError(f"unknown arch {arch!r}, expected one of {list(BUILDERS)}")
+    return BUILDERS[arch](config, rng=rng, dtype=dtype)
+
+
+def save_checkpoint(path, model, config, extra=None):
+    payload = dict(model.state_dict())
+    payload["__config__"] = np.array(json.dumps(config))
+    payload["__extra__"] = np.array(json.dumps(extra or {}))
+    np.savez(path, **payload)
+
+
+def load_checkpoint(path):
+    """Returns (model, config, extra) with the weights already loaded."""
+    data = np.load(path, allow_pickle=False)
+    config = json.loads(str(data["__config__"]))
+    extra = json.loads(str(data["__extra__"]))
+    model = build_model(config)
+    model.load_state_dict({k: data[k] for k in data.files
+                           if not k.startswith("__")})
+    return model, config, extra
