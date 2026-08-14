@@ -53,7 +53,12 @@ def im2col(x, kh, kw, stride, pad):
     """
     n, c, h, w = x.shape
     if pad:
-        x = np.pad(x, ((0, 0), (0, 0), (pad, pad), (pad, pad)))
+        # zeros + a slice assignment rather than np.pad: same result, but
+        # np.pad's generic per-axis machinery costs about 2.4x what this
+        # memory-bound copy should, and it runs on every conv forward.
+        padded = np.zeros((n, c, h + 2 * pad, w + 2 * pad), dtype=x.dtype)
+        padded[:, :, pad:pad + h, pad:pad + w] = x
+        x = padded
     x = np.ascontiguousarray(x)          # as_strided demands a known layout
 
     oh = out_size(h, kh, stride, pad)
@@ -150,7 +155,12 @@ class Conv2d(Layer):
     def forward(self, x, training=True):
         self.x_shape = x.shape
         cols, oh, ow = im2col(x, self.kh, self.kw, self.stride, self.padding)
-        self.cols = cols
+        # Only backward reads this, so an eval pass has no reason to retain it.
+        # It is by far the largest array in the model: after one validation
+        # pass at the default eval batch of 1000, the two conv layers together
+        # were holding 392 MB of dead im2col matrices through the whole of the
+        # next training epoch.
+        self.cols = cols if training else None
 
         w_flat = self.params["W"].reshape(self.out_channels, -1)
         out = cols @ w_flat.T                       # (N*OH*OW, out_channels)
@@ -198,10 +208,37 @@ class MaxPool2d(Layer):
         self.stride = _scalar_stride(
             (self.kh, self.kw) if stride is None else stride,
             self.kh, self.kw, "MaxPool2d")
+        # Non-overlapping windows tile the image exactly, which a reshape can
+        # express as a view — no im2col copy needed.  Overlapping windows
+        # (stride < kernel) still need the general path.
+        self.tiled = self.stride == self.kh == self.kw
 
     def forward(self, x, training=True):
         n, c, h, w = x.shape
         self.x_shape = x.shape
+
+        if self.tiled:
+            # (N, C, H, W) -> (N, C, OH, kh, OW, kw) is a pure reshape: H
+            # splits as (OH, kh) and W as (OW, kw) in exactly the order C
+            # order already stores them.  Each (i, j) of the window is then a
+            # strided view, so the max is a few passes over views rather than
+            # a materialised (N*C*OH*OW, kh*kw) matrix plus a reduction over
+            # its short axis, which NumPy cannot vectorise well.
+            oh, ow = h // self.kh, w // self.kw
+            v = x[:, :, :oh * self.kh, :ow * self.kw].reshape(
+                n, c, oh, self.kh, ow, self.kw)
+            best = v[:, :, :, 0, :, 0].copy()
+            arg = np.zeros(best.shape, dtype=np.uint8)
+            for k in range(1, self.kh * self.kw):
+                i, j = divmod(k, self.kw)
+                cand = v[:, :, :, i, :, j]
+                # Strict > keeps the first window position on a tie, which is
+                # what argmax does in the general path below.
+                better = cand > best
+                np.copyto(best, cand, where=better)
+                np.copyto(arg, k, where=better)
+            self.argmax = arg
+            return best
 
         # Pool each channel independently by folding channels into the batch.
         cols, oh, ow = im2col(x.reshape(n * c, 1, h, w),
@@ -213,14 +250,26 @@ class MaxPool2d(Layer):
 
     def backward(self, dout):
         n, c, h, w = self.x_shape
+        kh, kw = self.kh, self.kw
 
         # Only the winning element of each window gets gradient; the rest had
         # no influence on the output at all.
+        if self.tiled:
+            oh, ow = h // kh, w // kw
+            dv = np.zeros((n, c, oh, kh, ow, kw), dtype=dout.dtype)
+            for k in range(kh * kw):
+                i, j = divmod(k, kw)
+                np.copyto(dv[:, :, :, i, :, j], dout, where=self.argmax == k)
+            dx = np.zeros(self.x_shape, dtype=dout.dtype)
+            # Inverse of the forward reshape, valid for the same reason.
+            dx[:, :, :oh * kh, :ow * kw] = dv.reshape(n, c, oh * kh, ow * kw)
+            return dx
+
         d = dout.reshape(-1)
-        dcols = np.zeros((d.shape[0], self.kh * self.kw), dtype=dout.dtype)
+        dcols = np.zeros((d.shape[0], kh * kw), dtype=dout.dtype)
         dcols[np.arange(d.shape[0]), self.argmax] = d
 
-        dx = col2im(dcols, (n * c, 1, h, w), self.kh, self.kw, self.stride, 0)
+        dx = col2im(dcols, (n * c, 1, h, w), kh, kw, self.stride, 0)
         return dx.reshape(n, c, h, w)
 
     def __repr__(self):
@@ -243,22 +292,16 @@ class BatchNorm2d(BatchNorm1d):
 
     A conv filter applies the same weights at every spatial position, so the
     statistics are pooled over positions too — one mean and variance per
-    channel, not per pixel.  That makes it exactly BatchNorm1d applied to the
-    (N*H*W, C) view, so the verified 1-D math is reused rather than rewritten.
+    channel, not per pixel.  That is the same operation BatchNorm1d performs,
+    only reducing over three axes instead of one, so this is the identical
+    verified code with no override at all.
+
+    It used to reach that by transposing NCHW into an (N*H*W, C) view and back
+    on both the forward and the backward pass.  Those four transposes each
+    materialised a full cache-hostile copy of the activation tensor —
+    measurably 4 ms apiece at (128, 16, 28, 28) — and `Conv2d` had just
+    transposed *into* NCHW immediately before, so the pair was pure waste.
     """
-
-    def forward(self, x, training=True):
-        n, c, h, w = x.shape
-        self.nchw = x.shape
-        flat = x.transpose(0, 2, 3, 1).reshape(-1, c)
-        out = super().forward(flat, training=training)
-        return out.reshape(n, h, w, c).transpose(0, 3, 1, 2)
-
-    def backward(self, dout):
-        n, c, h, w = self.nchw
-        flat = dout.transpose(0, 2, 3, 1).reshape(-1, c)
-        dx = super().backward(flat)
-        return dx.reshape(n, h, w, c).transpose(0, 3, 1, 2)
 
     def __repr__(self):
         return f"BatchNorm2d({self.features})"

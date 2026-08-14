@@ -53,6 +53,14 @@ class Adam:
         self.weight_decay = weight_decay
         self.m = [np.zeros_like(p) for p, _ in self.params]
         self.v = [np.zeros_like(p) for p, _ in self.params]
+        # One scratch array per parameter.  Written naively, a step allocates
+        # around six full-size temporaries per parameter; on the default MLP
+        # that made the optimizer cost about as much as the whole forward and
+        # backward pass put together, because every temporary is a fresh
+        # page-zeroed allocation of an 800 KB array.
+        self.buf = [np.empty_like(p) for p, _ in self.params]
+        self.decayed = ([np.empty_like(p) for p, _ in self.params]
+                        if weight_decay else None)
         self.t = 0
 
     def step(self):
@@ -60,16 +68,40 @@ class Adam:
         bc1 = 1.0 - self.b1 ** self.t
         bc2 = 1.0 - self.b2 ** self.t
 
+        # Fold both bias corrections into two scalars.  Multiplying numerator
+        # and denominator of
+        #     lr * (m / bc1) / (sqrt(v / bc2) + eps)
+        # by sqrt(bc2) gives
+        #     [lr * sqrt(bc2) / bc1] * m / (sqrt(v) + eps * sqrt(bc2))
+        # — identical arithmetic, with the two elementwise divisions by bc1
+        # and bc2 (and their temporaries) gone.
+        root_bc2 = np.sqrt(bc2)
+        alpha = self.lr * root_bc2 / bc1
+        ehat = self.eps * root_bc2
+
         for i, (p, g) in enumerate(self.params):
-            d = g + self.weight_decay * p if self.weight_decay else g
+            if self.weight_decay:
+                d = self.decayed[i]
+                np.multiply(p, self.weight_decay, out=d)
+                d += g
+            else:
+                d = g
 
-            m, v = self.m[i], self.v[i]
+            m, v, buf = self.m[i], self.v[i], self.buf[i]
             m *= self.b1
-            m += (1.0 - self.b1) * d
-            v *= self.b2
-            v += (1.0 - self.b2) * (d * d)
+            np.multiply(d, 1.0 - self.b1, out=buf)
+            m += buf
 
-            p -= self.lr * (m / bc1) / (np.sqrt(v / bc2) + self.eps)
+            v *= self.b2
+            np.multiply(d, d, out=buf)
+            buf *= 1.0 - self.b2
+            v += buf
+
+            np.sqrt(v, out=buf)
+            buf += ehat
+            np.divide(m, buf, out=buf)
+            buf *= alpha
+            p -= buf
 
 
 class CosineSchedule:

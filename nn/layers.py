@@ -84,7 +84,7 @@ class Dense(Layer):
         self.out_features = out_features
 
     def forward(self, x, training=True):
-        self.x = x
+        self.x = x if training else None   # only backward reads it
         out = x @ self.params["W"]
         return out + self.params["b"] if self.bias else out
 
@@ -100,14 +100,21 @@ class Dense(Layer):
 
 
 class ReLU(Layer):
-    """max(0, x).  The subgradient at exactly 0 is taken as 0."""
+    """max(0, x).  The subgradient at exactly 0 is taken as 0.
+
+    Caching the output rather than a boolean mask keeps the forward pass to a
+    single fused traversal: `x > 0` followed by `x * mask` walks the tensor
+    twice and allocates the mask in between.  `out > 0` recovers the mask
+    exactly, since max(x, 0) > 0 exactly when x > 0.
+    """
 
     def forward(self, x, training=True):
-        self.mask = x > 0
-        return x * self.mask
+        out = np.maximum(x, 0)
+        self.out = out if training else None
+        return out
 
     def backward(self, dout):
-        return dout * self.mask
+        return dout * (self.out > 0)
 
 
 class Tanh(Layer):
@@ -172,9 +179,29 @@ class BatchNorm1d(Layer):
         self.eps = eps
         self.trained_forward = False
 
+    @staticmethod
+    def _axes(x):
+        """Axes to pool statistics over: everything except the feature axis.
+
+        (N, C) reduces over N; (N, C, H, W) reduces over N, H and W, because a
+        conv filter applies the same weights at every position so the position
+        axes are more samples of the same feature.  Handling both here is what
+        lets BatchNorm2d skip transposing NCHW into a 2-D view and back.
+        """
+        return (0,) + tuple(range(2, x.ndim))
+
+    @staticmethod
+    def _bshape(x):
+        """Shape that broadcasts a per-feature vector against `x`."""
+        return (1, -1) + (1,) * (x.ndim - 2)
+
     def forward(self, x, training=True):
+        axes, bshape = self._axes(x), self._bshape(x)
+        # Samples per feature: N for 2-D, N*H*W for NCHW.
+        self.n = x.size // x.shape[1]
+
         if training:
-            if len(x) < 2:
+            if self.n < 2:
                 # A single sample has zero variance, so xhat is 0, the output
                 # is a constant beta, and dx below comes out identically zero —
                 # the batch trains nothing upstream while dragging running_var
@@ -182,10 +209,14 @@ class BatchNorm1d(Layer):
                 # Silent in every one of those ways, so refuse it instead.
                 raise ValueError(
                     f"{type(self).__name__} needs at least 2 samples in "
-                    f"training mode, got {len(x)}; drop the last batch or "
+                    f"training mode, got {self.n}; drop the last batch or "
                     f"choose a batch size that does not leave a remainder of 1")
-            mu = x.mean(axis=0)
-            var = x.var(axis=0)
+            mu = x.mean(axis=axes)
+            # Centre once and take the variance from that, rather than letting
+            # np.var walk the array again to recompute the same mean and throw
+            # away its own copy of x - mu.
+            xc = x - mu.reshape(bshape)
+            var = (xc * xc).mean(axis=axes)
             # In-place so the buffer arrays keep their identity for save/load.
             rm, rv = self.buffers["running_mean"], self.buffers["running_var"]
             rm *= self.momentum
@@ -194,13 +225,19 @@ class BatchNorm1d(Layer):
             rv += (1.0 - self.momentum) * var
         else:
             mu, var = self.buffers["running_mean"], self.buffers["running_var"]
+            xc = x - mu.reshape(bshape)
 
         # backward's formula is only the derivative of the *batch-statistic*
         # path, so it needs to know which branch produced the cache.
         self.trained_forward = training
         self.std = np.sqrt(var + self.eps)
-        self.xhat = (x - mu) / self.std
-        return self.params["gamma"] * self.xhat + self.params["beta"]
+        xhat = xc / self.std.reshape(bshape)
+        # Only backward reads xhat, and backward refuses to run after an
+        # eval-mode forward anyway, so an eval pass should not pin a
+        # full-size activation tensor for the rest of the epoch.
+        self.xhat = xhat if training else None
+        return (self.params["gamma"].reshape(bshape) * xhat
+                + self.params["beta"].reshape(bshape))
 
     def backward(self, dout):
         if not self.trained_forward:
@@ -214,16 +251,23 @@ class BatchNorm1d(Layer):
                 f"forward: the cached statistics are the running estimates, "
                 f"not this batch's. Re-run forward(..., training=True).")
 
-        self.grads["gamma"][...] = (dout * self.xhat).sum(axis=0)
-        self.grads["beta"][...] = dout.sum(axis=0)
+        axes, bshape = self._axes(dout), self._bshape(dout)
+        dgamma = (dout * self.xhat).sum(axis=axes)
+        dbeta = dout.sum(axis=axes)
+        self.grads["gamma"][...] = dgamma
+        self.grads["beta"][...] = dbeta
 
         # x feeds the output three ways: directly, through the batch mean, and
-        # through the batch variance.  The two mean() terms below are those
-        # last two paths.
-        dxhat = dout * self.params["gamma"]
-        dx = (dxhat
-              - dxhat.mean(axis=0)
-              - self.xhat * (dxhat * self.xhat).mean(axis=0)) / self.std
+        # through the batch variance.  The last two are the two subtracted
+        # terms — and they are exactly the gradients just computed:
+        #   mean(dxhat)        == gamma * dbeta  / n
+        #   mean(dxhat * xhat) == gamma * dgamma / n
+        # since dxhat = dout * gamma.  Factoring gamma out front turns what
+        # was two extra full-tensor reductions into two scalar-ish divides.
+        dx = (self.params["gamma"] / self.std).reshape(bshape) * (
+            dout
+            - dbeta.reshape(bshape) / self.n
+            - self.xhat * dgamma.reshape(bshape) / self.n)
         return dx
 
     def __repr__(self):

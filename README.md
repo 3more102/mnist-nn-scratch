@@ -353,6 +353,37 @@ numbers you reproduce — while `xavier` now means actual Glorot for anyone who
 asks for it. `Conv2d` also used to accept *any* unrecognised init string and
 quietly fall through to the LeCun branch, where `Dense` raised; both raise now.
 
+**Component speedups did not compound into the end-to-end win they promised.**
+A profiling pass found real waste and the fixes all landed: batch norm's
+backward was recomputing two full-tensor reductions that are algebraically
+`gamma·dbeta/n` and `gamma·dgamma/n`, quantities the two lines above it had
+just computed; `BatchNorm2d` transposed NCHW into a 2-D view and back on both
+passes, immediately after `Conv2d` had transposed *into* NCHW; max pooling
+pushed non-overlapping windows through `im2col` when a plain reshape gives the
+same windows as free views; and Adam allocated about six full-size temporaries
+per parameter per step where two folded scalars and one scratch buffer do.
+Each was measured, and each is bit-identical or float32-noise-identical to what
+it replaced.
+
+Added up as isolated micro-benchmarks they predicted roughly a third off the
+training step. The actual, interleaved, paired measurement is **1.09x median**
+— faster in 7 of 8 rounds, and once *slower*. Two reasons, both worth knowing.
+Micro-benchmarks of allocation-heavy code flatter the rewrite, because a tight
+loop reuses a warm allocator that a real training step keeps cold. And Amdahl:
+what remains is the conv matmul and `col2im`, which together dominate the step
+and were already about as good as pure NumPy gets. The honest summary is that
+this bought about 9% of wall time and a much tidier BatchNorm — the win worth
+having was elsewhere, in memory.
+
+**Inference was holding half a gigabyte of dead activations.** Every layer
+cached what its backward pass needs — `Conv2d` its `im2col` matrix, batch norm
+its normalised input — with no regard for whether a backward pass was ever
+coming. After one validation pass at the default eval batch of 1000, the model
+was pinning **493 MB** of caches that nothing would ever read, and holding them
+through the whole of the next training epoch. Gating each cache on `training`
+takes that to **zero**, which is the single largest effect of the whole
+performance pass and cost one conditional per layer.
+
 **A separable blur wider than the image is not separable, it is dense.** The
 elastic field is smoothed with a Gaussian truncated at 4σ, so `sigma=6` gives a
 49-tap kernel — on a 28-pixel image. Sliding that kernel means 2 × 49 passes
