@@ -70,11 +70,18 @@ def load(path=DEFAULT_CACHE, val_size=5000, seed=0, flatten=True,
         y_val = np.empty(0, dtype=y_train_full.dtype)
         x_train, y_train = x_train_full, y_train_full
 
+    # Geometry read once, before any reshaping: `raw` is an NpzFile, which
+    # decompresses on *every* subscript rather than caching, so asking it for
+    # a shape re-inflates the whole 47 MB array.
+    img_h, img_w = int(x_train_full.shape[1]), int(x_train_full.shape[2])
+
     def prep(x):
         x = x.astype(dtype) / 255.0
         # Conv layers want NCHW, so unflattened means (N, 1, 28, 28) — the
-        # single channel is explicit rather than implied.
-        return x.reshape(len(x), -1) if flatten else x[:, None, :, :]
+        # single channel is explicit rather than implied.  The flat width is
+        # spelled out rather than inferred with -1, which NumPy cannot resolve
+        # for the empty split that val_size=0 produces.
+        return x.reshape(len(x), img_h * img_w) if flatten else x[:, None, :, :]
 
     x_train, x_val, x_test = prep(x_train), prep(x_val), prep(x_test)
 
@@ -93,19 +100,34 @@ def load(path=DEFAULT_CACHE, val_size=5000, seed=0, flatten=True,
         "input_shape": [int(s) for s in x_train.shape[1:]],
         # The image geometry, regardless of how the arrays are laid out — the
         # augmenter needs it even when the model is being fed flat vectors.
-        "image_shape": [1, int(raw["x_train"].shape[1]),
-                        int(raw["x_train"].shape[2])],
-        "num_classes": 10,
+        "image_shape": [1, img_h, img_w],
+        # The value a background pixel takes *after* normalisation.  Derived
+        # here so callers do not each re-derive it from mean/std: a literal 0.0
+        # would paint a grey border around every warped digit.
+        "fill": float((0.0 - mean) / std),
+        # Derived from every split, not just train: a class absent from the
+        # training labels would otherwise size the output layer too small and
+        # make that class unpredictable rather than merely unlearned.
+        "num_classes": int(max(y_train.max(), y_test.max(),
+                               y_val.max() if len(y_val) else 0)) + 1,
     }
 
 
-def batches(x, y, batch_size, rng, shuffle=True, drop_last=False):
-    """Yield (xb, yb) minibatches for one epoch."""
+def batches(x, y, batch_size, rng, min_size=1):
+    """Yield shuffled (xb, yb) minibatches for one epoch.
+
+    `min_size` drops a short final batch below that many samples.  It exists
+    for BatchNorm, which cannot form a variance from a single sample: with the
+    default 55,000-example split, a batch size of 3, 7, 9, 21 (and others)
+    leaves exactly one example over, and that batch would otherwise contribute
+    no gradient at all while corrupting the running statistics.
+    """
     n = len(x)
-    idx = rng.permutation(n) if shuffle else np.arange(n)
-    stop = n - batch_size + 1 if drop_last else n
-    for start in range(0, stop, batch_size):
+    idx = rng.permutation(n)
+    for start in range(0, n, batch_size):
         sel = idx[start:start + batch_size]
+        if len(sel) < min_size:
+            continue
         yield x[sel], y[sel]
 
 

@@ -157,9 +157,23 @@ def main():
 
     model, config, extra = load_checkpoint(checkpoint)
     # The checkpoint knows its own architecture, so the data layout follows
-    # from it rather than from a flag the caller has to remember.
-    d = data.load(seed=args.seed, flatten=config.get("arch", "mlp") == "mlp")
+    # from it rather than from a flag the caller has to remember.  It also
+    # knows how the data was split: rebuilding the split from *this* script's
+    # defaults would put training images into `--split val` whenever training
+    # used a different --seed or --val-size, and would re-standardise every
+    # split with constants the network was never trained under.
+    split_seed = int(extra["seed"]) if "seed" in extra else args.seed
+    split_val = int(extra["val_size"]) if "val_size" in extra else 5000
+    d = data.load(seed=split_seed, val_size=split_val,
+                  flatten=config.get("arch", "mlp") == "mlp")
     x, y = d[f"x_{args.split}"], d[f"y_{args.split}"]
+
+    # Older checkpoints predate seed/val_size but do carry mean/std, so the
+    # reconstruction can still be checked against what training actually used.
+    if "mean" in extra and abs(extra["mean"] - d["mean"]) > 1e-6:
+        print(f"WARNING: this split normalises to mean {d['mean']:.7f}, but "
+              f"the checkpoint was trained at {extra['mean']:.7f} — the split "
+              f"could not be reconstructed, so these numbers are not exact.")
 
     probs = predict_probs(model, x)
     y_pred = probs.argmax(axis=1)
@@ -173,8 +187,7 @@ def main():
           f"({int((y_pred != y).sum())} errors / {len(y)})")
 
     if args.tta:
-        warp = augmentation.build(d["image_shape"],
-                                  fill=(0.0 - d["mean"]) / d["std"],
+        warp = augmentation.build(d["image_shape"], fill=d["fill"],
                                   affine=True, elastic=args.tta_elastic,
                                   rotation=args.tta_rotation,
                                   translate=args.tta_translate,

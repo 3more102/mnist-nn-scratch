@@ -82,7 +82,12 @@ class CosineSchedule:
     def __init__(self, base_lr, total_steps, warmup_steps=0, min_lr=0.0):
         self.base_lr = base_lr
         self.total_steps = max(1, total_steps)
-        self.warmup_steps = warmup_steps
+        # Cap the warmup at half the run so both phases actually happen.  An
+        # unclamped warmup longer than the run ramps the whole way and never
+        # decays — and a warmup of exactly total_steps - 1 only reaches
+        # base_lr on the final step, which is no better.  Short runs (small
+        # --epochs, large --batch-size) hit this with the default --warmup 100.
+        self.warmup_steps = min(warmup_steps, self.total_steps // 2)
         self.min_lr = min_lr
 
     def __call__(self, step):

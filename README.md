@@ -177,6 +177,21 @@ rate for a week. `gradcheck.py` compares every analytic gradient against a
 central finite difference in float64. All pass with ~3 orders of magnitude of
 margin.
 
+**What that check was missing was coverage, not tolerance.** A review of this
+repo asked the sharper question — the checker passes, so is the math right or
+is the checker blind? A mutation study answered it: nine deliberately injected
+bugs (dropping batch norm's variance path, `eps` outside the `sqrt`, omitting
+the loss's `1/N`, `col2im` overwriting instead of scatter-adding, max-pool
+routing to the argmin) were all caught, so the tolerance is sound. But two real
+holes turned up. `check_end_to_end` never re-seeded dropout, so a finite
+difference across a dropout network differenced two *different* networks — and
+every shipped config therefore pinned `dropout: 0.0`, meaning the architecture
+`train.py` actually trains was never end-to-end checked at all. And nothing ever
+called a layer with `training=False`, leaving the whole inference path outside
+the check. Both are now covered, and the shipped configs pass. The lesson is
+worth more than the fix: a green check is evidence about the cases it runs, and
+"all gradients pass" quietly meant "all gradients I thought to test".
+
 **No bias in front of batch norm.** Batch norm subtracts the batch mean, which
 cancels a constant shift exactly — so a `Dense` bias before it has an
 identically-zero gradient and never moves. `build_mlp` passes `bias=False`
@@ -197,6 +212,19 @@ you end up with a learning rate that silently depends on batch size.
 **Normalisation uses training statistics everywhere.** Val and test are scaled
 by the train mean/std, because at inference you do not get to see the test
 set's statistics. Borrowing them flatters the reported number.
+
+**Evaluation rebuilds the training split from the checkpoint, not from its own
+defaults.** `evaluate.py` used to call `data.load` with its own `--seed` and
+the library default `val_size`, which quietly broke the discipline the previous
+entry describes: train with `--val-size 2000`, then run `evaluate.py --split
+val`, and 3000 of those 5000 "validation" images were ones the model trained on
+— a memorisation score reported as a validation score. A different `--seed` put
+4590 of 5000 in the training set. The same mismatch re-standardised *every*
+split, test included, with constants the network was never trained under. The
+checkpoint now records the seed and val size alongside the mean and std it
+already stored, and evaluation reconstructs the exact split; when an older
+checkpoint predates those keys, the stored mean is compared against the
+rebuilt one and a mismatch prints a warning rather than a confident number.
 
 **Test is measured once.** Model selection runs on the validation split, and
 the best-validation checkpoint is reloaded for a single test measurement at the
@@ -296,6 +324,34 @@ from 1294 ms to 3.9 ms — **330×** — and the whole training step from 1556 m
 239 ms. The two forms agree to float32 summation-order noise (4.4e-07, against
 a 1.9e-05 error floor for a 25k-term float32 reduction; in float64 they agree
 to 6.4e-16), which was checked before trusting the swap.
+
+**Batch norm refuses a batch of one, loudly.** With a single sample the batch
+variance is exactly zero, so the output collapses to `beta`, the input gradient
+comes out *identically zero* — nothing upstream learns anything — and the
+running variance gets dragged toward zero, wrecking every later eval-mode
+prediction. Every one of those is silent. It is reachable, too: the last batch
+of an epoch is short, and the default 55,000-example split leaves exactly one
+sample over at `--batch-size` 3, 7, 9, 21 and more. So `BatchNorm` raises
+instead, and `data.batches` takes a `min_size` that `train.py` sets to 2
+whenever batch norm is on. PyTorch makes the same call for the same reason.
+
+**`backward()` follows a *training* `forward()`, and now says so.** Batch norm's
+backward is the derivative of the batch-statistic path. After an eval-mode
+forward the cached statistics are the frozen running estimates, the true
+Jacobian is just `gamma/std`, and the old code applied the batch formula
+anyway — returning a gradient that was wrong by more than the value itself,
+including sign flips, with no error. The contract was already stated in a
+docstring; a docstring is not enforcement, so the layer now records which mode
+produced its cache and refuses the mismatch.
+
+**The initializer called "xavier" was LeCun.** It used `1/fan_in` and ignored
+`fan_out` entirely, which is LeCun init, not Xavier/Glorot's
+`2/(fan_in + fan_out)`. For `Conv2d(1, 16, 5)` that is 2.9x the Glorot scale.
+Rather than silently change every trained model, `lecun` is now its own name
+and the builders ask for it explicitly — so the numbers in this README are the
+numbers you reproduce — while `xavier` now means actual Glorot for anyone who
+asks for it. `Conv2d` also used to accept *any* unrecognised init string and
+quietly fall through to the LeCun branch, where `Dense` raised; both raise now.
 
 **A separable blur wider than the image is not separable, it is dense.** The
 elastic field is smoothed with a Gaussian truncated at 4σ, so `sigma=6` gives a

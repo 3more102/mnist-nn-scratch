@@ -59,8 +59,10 @@ class Dense(Layer):
 
         if init == "he":          # matched to ReLU: keeps activation variance ~1
             std = np.sqrt(2.0 / in_features)
-        elif init == "xavier":    # matched to tanh / sigmoid
+        elif init == "lecun":     # matched to tanh / sigmoid
             std = np.sqrt(1.0 / in_features)
+        elif init == "xavier":    # Glorot: balances forward and backward variance
+            std = np.sqrt(2.0 / (in_features + out_features))
         else:
             raise ValueError(f"unknown init {init!r}")
 
@@ -168,9 +170,20 @@ class BatchNorm1d(Layer):
         self.features = features
         self.momentum = momentum
         self.eps = eps
+        self.trained_forward = False
 
     def forward(self, x, training=True):
         if training:
+            if len(x) < 2:
+                # A single sample has zero variance, so xhat is 0, the output
+                # is a constant beta, and dx below comes out identically zero —
+                # the batch trains nothing upstream while dragging running_var
+                # toward 0 and corrupting every later eval-mode prediction.
+                # Silent in every one of those ways, so refuse it instead.
+                raise ValueError(
+                    f"{type(self).__name__} needs at least 2 samples in "
+                    f"training mode, got {len(x)}; drop the last batch or "
+                    f"choose a batch size that does not leave a remainder of 1")
             mu = x.mean(axis=0)
             var = x.var(axis=0)
             # In-place so the buffer arrays keep their identity for save/load.
@@ -182,11 +195,25 @@ class BatchNorm1d(Layer):
         else:
             mu, var = self.buffers["running_mean"], self.buffers["running_var"]
 
+        # backward's formula is only the derivative of the *batch-statistic*
+        # path, so it needs to know which branch produced the cache.
+        self.trained_forward = training
         self.std = np.sqrt(var + self.eps)
         self.xhat = (x - mu) / self.std
         return self.params["gamma"] * self.xhat + self.params["beta"]
 
     def backward(self, dout):
+        if not self.trained_forward:
+            # With frozen running statistics the layer is a plain affine map
+            # and the true Jacobian is just gamma/std — the two batch-coupling
+            # terms below do not exist.  Applying them anyway returns a wrong
+            # gradient with no error, so say so rather than guess which the
+            # caller meant.
+            raise RuntimeError(
+                f"{type(self).__name__}.backward() after an eval-mode "
+                f"forward: the cached statistics are the running estimates, "
+                f"not this batch's. Re-run forward(..., training=True).")
+
         self.grads["gamma"][...] = (dout * self.xhat).sum(axis=0)
         self.grads["beta"][...] = dout.sum(axis=0)
 

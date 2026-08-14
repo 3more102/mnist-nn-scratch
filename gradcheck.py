@@ -54,6 +54,19 @@ def numeric_grad(f, t):
     return grad
 
 
+def reseed(module, seed=1234):
+    """Freeze every stochastic layer so a finite difference sees one function.
+
+    Without this, dropout draws a fresh mask on each probe and the difference
+    quotient compares two different networks — it reports garbage whether the
+    gradient is right or wrong.  Works on a bare layer or a whole model, so
+    both the per-layer and end-to-end checks can use it.
+    """
+    for layer in getattr(module, "layers", [module]):
+        if hasattr(layer, "rng"):
+            layer.rng = np.random.default_rng(seed)
+
+
 def check_layer(name, layer, x, seed=0):
     """Compare analytic vs numeric gradients wrt the input and every parameter.
 
@@ -64,14 +77,10 @@ def check_layer(name, layer, x, seed=0):
     w = rng.normal(size=layer.forward(x.copy(), training=True).shape)
 
     def fwd():
-        # Re-seed so a stochastic layer (dropout) draws the identical mask on
-        # every probe; otherwise we would be differencing two different funcs.
-        if hasattr(layer, "rng"):
-            layer.rng = np.random.default_rng(1234)
+        reseed(layer)
         return float((layer.forward(x, training=True) * w).sum())
 
-    if hasattr(layer, "rng"):
-        layer.rng = np.random.default_rng(1234)
+    reseed(layer)
     layer.forward(x, training=True)
     dx = layer.backward(w)
 
@@ -115,6 +124,10 @@ def check_end_to_end(config, x_shape, seed=0):
     y = rng.integers(0, config["num_classes"], size=x_shape[0])
 
     def fwd():
+        # Same reseeding as check_layer.  Omitting it here silently restricted
+        # this check to dropout-free configs — which meant the architecture
+        # train.py actually ships (--dropout 0.2) was never checked at all.
+        reseed(model)
         return float(loss.forward(model.forward(x, training=True), y))
 
     fwd()
@@ -137,6 +150,42 @@ CNN = {"arch": "cnn", "input_shape": [1, 8, 8], "channels": [2, 3],
        "kernel_size": 3, "fc_hidden": [5], "num_classes": 3,
        "activation": "relu", "batchnorm": True, "dropout": 0.0}
 CNN_NOBN = dict(CNN, batchnorm=False)
+
+# The shipped defaults use dropout, so check those too — a config nobody
+# trains is a weak thing to verify.
+MLP_SHIPPED = dict(MLP_BN, dropout=0.2)
+CNN_SHIPPED = dict(CNN, dropout=0.2)
+
+
+def check_mode_guards():
+    """The contract backward() depends on: it follows a *training* forward.
+
+    These paths cannot be finite-differenced — the whole point is that they
+    raise rather than return a number — so they are asserted directly.
+    """
+    results = []
+
+    bn = BatchNorm1d(4, dtype=DTYPE)
+    x = np.random.default_rng(0).normal(size=(6, 4)).astype(DTYPE)
+    bn.forward(x, training=True)
+    bn.forward(x, training=False)
+    try:
+        bn.backward(np.ones((6, 4), dtype=DTYPE))
+        results.append(("backward after eval forward rejected", False))
+    except RuntimeError:
+        results.append(("backward after eval forward rejected", True))
+
+    try:
+        BatchNorm1d(4, dtype=DTYPE).forward(x[:1], training=True)
+        results.append(("training on a batch of 1 rejected", False))
+    except ValueError:
+        results.append(("training on a batch of 1 rejected", True))
+
+    ok = True
+    for label, passed in results:
+        ok &= passed
+        print(f"  [{'PASS' if passed else 'FAIL'}] {label}")
+    return ok
 
 
 def main():
@@ -189,6 +238,15 @@ def main():
 
     print("\nend to end, Conv -> BatchNorm2d -> ReLU -> Pool -> ... -> loss")
     ok &= check_end_to_end(CNN, (4, 1, 8, 8))
+
+    print("\nend to end, the shipped MLP config (dropout 0.2)")
+    ok &= check_end_to_end(MLP_SHIPPED, (9, 6))
+
+    print("\nend to end, the shipped CNN config (dropout 0.2)")
+    ok &= check_end_to_end(CNN_SHIPPED, (4, 1, 8, 8))
+
+    print("\ntrain/eval mode contract")
+    ok &= check_mode_guards()
 
     print("\nvalues are fractions of the tolerance budget "
           f"(atol={ATOL:g}, rtol={RTOL:g}); < 1.0 passes")

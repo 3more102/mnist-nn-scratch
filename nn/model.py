@@ -4,7 +4,7 @@ import json
 
 import numpy as np
 
-from .conv import BatchNorm2d, Conv2d, Flatten, MaxPool2d
+from .conv import BatchNorm2d, Conv2d, Flatten, MaxPool2d, out_size
 from .layers import BatchNorm1d, Dense, Dropout, ReLU, Tanh
 
 ACTIVATIONS = {"relu": ReLU, "tanh": Tanh}
@@ -44,12 +44,18 @@ class Sequential:
     # ---- checkpointing -------------------------------------------------
 
     def state_dict(self):
+        """A *snapshot* of the weights, detached from the live arrays.
+
+        The copies matter: every optimizer here mutates parameters in place, so
+        handing out the live arrays would make `best = model.state_dict()` a
+        pointer to whatever the model becomes later, not to the best epoch.
+        """
         state = {}
         for i, layer in enumerate(self.layers):
             for name, arr in layer.params.items():
-                state[f"{i}.p.{name}"] = arr
+                state[f"{i}.p.{name}"] = arr.copy()
             for name, arr in layer.buffers.items():
-                state[f"{i}.b.{name}"] = arr
+                state[f"{i}.b.{name}"] = arr.copy()
         return state
 
     def load_state_dict(self, state):
@@ -73,7 +79,7 @@ def build_mlp(config, rng=None, dtype=np.float32):
     rng = np.random.default_rng() if rng is None else rng
     act_name = config.get("activation", "relu")
     act = ACTIVATIONS[act_name]
-    init = "he" if act_name == "relu" else "xavier"
+    init = "he" if act_name == "relu" else "lecun"
 
     use_bn = bool(config.get("batchnorm"))
 
@@ -90,7 +96,7 @@ def build_mlp(config, rng=None, dtype=np.float32):
             layers.append(Dropout(config["dropout"], rng=rng))
         prev = width
 
-    layers.append(Dense(prev, config["num_classes"], init="xavier", rng=rng,
+    layers.append(Dense(prev, config["num_classes"], init="lecun", rng=rng,
                         dtype=dtype))
     return Sequential(*layers)
 
@@ -107,7 +113,7 @@ def build_cnn(config, rng=None, dtype=np.float32):
     rng = np.random.default_rng() if rng is None else rng
     act_name = config.get("activation", "relu")
     act = ACTIVATIONS[act_name]
-    init = "he" if act_name == "relu" else "xavier"
+    init = "he" if act_name == "relu" else "lecun"
     use_bn = bool(config.get("batchnorm"))
     kernel = config.get("kernel_size", 5)
     pad = kernel // 2
@@ -123,7 +129,12 @@ def build_cnn(config, rng=None, dtype=np.float32):
             layers.append(BatchNorm2d(out_ch, dtype=dtype))
         layers.append(act())
         layers.append(MaxPool2d(2))
-        height, width = height // 2, width // 2
+        # Ask the same helper the conv itself uses rather than assuming the
+        # padding preserved the size: pad = k // 2 is only size-preserving for
+        # ODD kernels — an even kernel adds a pixel, and the assumption would
+        # silently compute the wrong Flatten width below.
+        height = out_size(out_size(height, kernel, 1, pad), 2, 2, 0)
+        width = out_size(out_size(width, kernel, 1, pad), 2, 2, 0)
         prev = out_ch
 
     layers.append(Flatten())
@@ -139,7 +150,7 @@ def build_cnn(config, rng=None, dtype=np.float32):
             layers.append(Dropout(config["dropout"], rng=rng))
         features = hidden
 
-    layers.append(Dense(features, config["num_classes"], init="xavier",
+    layers.append(Dense(features, config["num_classes"], init="lecun",
                         rng=rng, dtype=dtype))
     return Sequential(*layers)
 
@@ -156,11 +167,24 @@ def build_model(config, rng=None, dtype=np.float32):
     return BUILDERS[arch](config, rng=rng, dtype=dtype)
 
 
+def checkpoint_path(path):
+    """Normalise to the name `np.savez` will actually write.
+
+    `np.savez` appends `.npz` when the path lacks it, so a caller that saves to
+    `foo` and later loads `foo` is naming two different files — and only finds
+    out after a full training run.  Everything here agrees on one name instead.
+    """
+    return path if path.endswith(".npz") else path + ".npz"
+
+
 def save_checkpoint(path, model, config, extra=None):
+    """Write the weights and return the path actually written."""
+    path = checkpoint_path(path)
     payload = dict(model.state_dict())
     payload["__config__"] = np.array(json.dumps(config))
     payload["__extra__"] = np.array(json.dumps(extra or {}))
     np.savez(path, **payload)
+    return path
 
 
 def load_checkpoint(path):

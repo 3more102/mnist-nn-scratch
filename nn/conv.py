@@ -15,8 +15,28 @@ from .layers import BatchNorm1d, Layer
 
 
 def _pair(v):
-    """Accept 3 or (3, 3) for kernel / stride arguments."""
+    """Accept 3 or (3, 3) for a kernel argument."""
     return (v, v) if isinstance(v, int) else tuple(v)
+
+
+def _scalar_stride(stride, kh, kw, where):
+    """Collapse a stride to the single scalar `im2col` can actually apply.
+
+    `im2col` carries one stride for both axes, so an asymmetric window is not
+    representable.  Getting that wrong is invisible — striding the width axis
+    by the *kernel height* just skips columns and silently drops input — so
+    the unsupported cases raise here instead of quietly returning a smaller
+    feature map.
+    """
+    sh, sw = _pair(stride)
+    if sh != sw:
+        raise ValueError(f"{where}: stride must be square, got {(sh, sw)}")
+    if kh != kw and sh == kh:
+        raise ValueError(
+            f"{where}: a non-square {kh}x{kw} kernel needs an explicit square "
+            f"stride; the default would stride both axes by {kh} and skip "
+            f"input along the width")
+    return sh
 
 
 def out_size(size, kernel, stride, pad):
@@ -93,9 +113,21 @@ class Conv2d(Layer):
         kh, kw = _pair(kernel_size)
 
         # Fan-in counts every input that touches one output: the whole window
-        # across every input channel.
+        # across every input channel; fan-out is the same window seen from the
+        # other side.
         fan_in = in_channels * kh * kw
-        std = np.sqrt(2.0 / fan_in) if init == "he" else np.sqrt(1.0 / fan_in)
+        fan_out = out_channels * kh * kw
+        if init == "he":
+            std = np.sqrt(2.0 / fan_in)
+        elif init == "lecun":
+            std = np.sqrt(1.0 / fan_in)
+        elif init == "xavier":
+            std = np.sqrt(2.0 / (fan_in + fan_out))
+        else:
+            # Dense raises on an unknown name; falling through to a default
+            # here instead would let a config typo silently rescale every
+            # filter in the network, which nothing downstream would flag.
+            raise ValueError(f"unknown init {init!r}")
 
         W = rng.normal(0.0, std,
                        size=(out_channels, in_channels, kh, kw)).astype(dtype)
@@ -163,7 +195,9 @@ class MaxPool2d(Layer):
     def __init__(self, kernel_size=2, stride=None):
         super().__init__()
         self.kh, self.kw = _pair(kernel_size)
-        self.stride = self.kh if stride is None else stride
+        self.stride = _scalar_stride(
+            (self.kh, self.kw) if stride is None else stride,
+            self.kh, self.kw, "MaxPool2d")
 
     def forward(self, x, training=True):
         n, c, h, w = x.shape
@@ -173,7 +207,6 @@ class MaxPool2d(Layer):
         cols, oh, ow = im2col(x.reshape(n * c, 1, h, w),
                               self.kh, self.kw, self.stride, 0)
         self.argmax = cols.argmax(axis=1)
-        self.oh, self.ow = oh, ow
 
         out = cols[np.arange(cols.shape[0]), self.argmax]
         return out.reshape(n, c, oh, ow)

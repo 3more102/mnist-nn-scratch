@@ -137,6 +137,13 @@ class ElasticDistort:
     """
 
     def __init__(self, image_shape, alpha=1.5, sigma=6.0, fill=0.0):
+        # sigma divides the kernel exponent, so 0 produces an all-NaN kernel,
+        # an all-NaN normalisation constant, and silently NaN images — the
+        # loss then goes NaN with nothing pointing back to here.
+        if not sigma > 0:
+            raise ValueError(f"sigma must be > 0, got {sigma}")
+        if alpha < 0:
+            raise ValueError(f"alpha must be >= 0, got {alpha}")
         self.c, self.h, self.w = image_shape
         self.alpha = alpha                     # RMS displacement, pixels
         self.sigma = sigma                     # blur width, pixels
@@ -260,7 +267,7 @@ def demo(path=None, n=8, seed=0):
     # Background is 0 before normalisation, so the value to pad with after it
     # is whatever 0 maps to.  Filling with a literal 0.0 would paint a grey
     # border around every shifted digit.
-    fill = (0.0 - d["mean"]) / d["std"]
+    fill = d["fill"]
 
     affine = RandomAffine(d["image_shape"], fill=fill)
     elastic = ElasticDistort(d["image_shape"], fill=fill)
@@ -284,7 +291,6 @@ def demo(path=None, n=8, seed=0):
             ax.imshow(batch[col].reshape(28, 28) * d["std"] + d["mean"],
                       cmap="gray_r", vmin=0, vmax=1)
             ax.axis("off")
-        axes[r, 0].set_ylabel(label)
         # axis("off") kills the ylabel, so write the row name into the margin.
         axes[r, 0].text(-0.35, 0.5, label, transform=axes[r, 0].transAxes,
                         ha="right", va="center", fontsize=9)

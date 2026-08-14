@@ -20,7 +20,7 @@ import numpy as np
 import augment as augmentation
 import data
 from nn import (Adam, CosineSchedule, SGD, SoftmaxCrossEntropy, build_model,
-                save_checkpoint)
+                checkpoint_path, load_checkpoint, save_checkpoint)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -68,6 +68,9 @@ def parse_args():
         args.epochs = 20 if args.arch == "mlp" else 8
     if args.out is None:
         args.out = os.path.join(HERE, "checkpoints", f"{args.arch}.npz")
+    # np.savez appends .npz to a suffix-less path, so settle on the name it
+    # will actually write before anything derives the history/curve paths.
+    args.out = checkpoint_path(args.out)
     return args
 
 
@@ -106,10 +109,10 @@ def main():
                   nesterov=True, weight_decay=args.weight_decay)
 
     # Batches reach the loop already normalised, so anything shifted in from
-    # outside the frame has to be filled with whatever 0 maps to.  A literal
-    # 0.0 would paint a grey border around every warped digit.
+    # outside the frame has to be filled with whatever 0 maps to — d["fill"].
+    # A literal 0.0 would paint a grey border around every warped digit.
     augmenter = augmentation.build(d["image_shape"],
-                                   fill=(0.0 - d["mean"]) / d["std"],
+                                   fill=d["fill"],
                                    affine=args.augment,
                                    elastic=args.elastic,
                                    rotation=args.aug_rotation,
@@ -132,14 +135,21 @@ def main():
 
     history = {"train_loss": [], "train_acc": [], "val_acc": [], "lr": []}
     best_val, best_epoch = -1.0, -1
-    os.makedirs(os.path.dirname(args.out), exist_ok=True)
+    out_dir = os.path.dirname(args.out)
+    if out_dir:                       # a bare filename has no directory to make
+        os.makedirs(out_dir, exist_ok=True)
     step = 0
     t0 = time.perf_counter()
+
+    # BatchNorm needs two samples to have a variance at all, so a trailing
+    # batch of one is dropped rather than silently contributing nothing.
+    min_batch = 2 if args.batchnorm else 1
 
     for epoch in range(1, args.epochs + 1):
         running_loss, seen, correct = 0.0, 0, 0
 
-        for xb, yb in data.batches(d["x_train"], d["y_train"], args.batch_size, rng):
+        for xb, yb in data.batches(d["x_train"], d["y_train"], args.batch_size,
+                                   rng, min_size=min_batch):
             opt.lr = schedule(step)
             if augmenter is not None:
                 # Train split only: val and test must stay untouched, or the
@@ -168,12 +178,20 @@ def main():
         history["val_acc"].append(float(val_acc))
         history["lr"].append(float(opt.lr))
 
+        # With no validation split there is nothing to select on, so fall back
+        # to training accuracy.  Selecting on val_acc there would compare
+        # against NaN, which loses every comparison — no checkpoint would ever
+        # be written and the reload below would report a *previous* run's
+        # weights as this run's result.
+        score = train_acc if not args.val_size else val_acc
+
         marker = ""
-        if val_acc > best_val:
-            best_val, best_epoch = val_acc, epoch
+        if score > best_val:
+            best_val, best_epoch = score, epoch
             save_checkpoint(args.out, model, config,
                             extra={"epoch": epoch, "val_acc": val_acc,
-                                   "mean": d["mean"], "std": d["std"]})
+                                   "mean": d["mean"], "std": d["std"],
+                                   "seed": args.seed, "val_size": args.val_size})
             marker = "  <- best, saved"
 
         # flush: stdout is block-buffered when redirected to a file or pipe, so
@@ -184,14 +202,22 @@ def main():
               flush=True)
 
     # Reload the best-validation weights before the single test measurement.
-    from nn import load_checkpoint
+    # Refusing to load when this run wrote nothing is the point: otherwise a
+    # zero-epoch or never-improving run silently measures whatever checkpoint
+    # happened to be sitting at that path and reports it as its own.
+    if best_epoch < 0:
+        raise SystemExit(f"no checkpoint was written (ran {args.epochs} "
+                         f"epochs); refusing to report a stale result")
     best_model, _, extra = load_checkpoint(args.out)
-    test_acc = accuracy(best_model, d["x_test"], d["y_test"])
+    y_test = d["y_test"]
+    test_pred = best_model.predict(d["x_test"])
+    errors = int((test_pred != y_test).sum())
+    test_acc = float((test_pred == y_test).mean())
 
-    print(f"\nbest val {best_val * 100:.2f}% at epoch {best_epoch}")
+    selected_on = "val" if args.val_size else "train"
+    print(f"\nbest {selected_on} {best_val * 100:.2f}% at epoch {best_epoch}")
     print(f"test accuracy {test_acc * 100:.2f}%  "
-          f"({int(round((1 - test_acc) * len(d['y_test'])))} errors / "
-          f"{len(d['y_test'])})")
+          f"({errors} errors / {len(y_test)})")
     print(f"checkpoint: {args.out}")
 
     history_path = os.path.splitext(args.out)[0] + "_history.json"
