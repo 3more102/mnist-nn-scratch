@@ -17,11 +17,19 @@ class SoftmaxCrossEntropy:
 
     def forward(self, logits, y):
         """logits: (N, C) float.  y: (N,) int labels.  Returns mean loss."""
+        if logits.ndim != 2 or 0 in logits.shape:
+            raise ValueError("logits must be a non-empty (N, C) array")
+        y = np.asarray(y)
+        if y.shape != (logits.shape[0],) or not np.issubdtype(y.dtype, np.integer):
+            raise ValueError("labels must be a 1-D integer array with one label per row")
+        if np.any(y < 0) or np.any(y >= logits.shape[1]):
+            raise ValueError("labels must be in [0, number of classes)")
+
         z = logits - logits.max(axis=1, keepdims=True)   # shift: exp never overflows
         log_probs = z - np.log(np.exp(z).sum(axis=1, keepdims=True))
 
         self.probs = np.exp(log_probs)
-        self.y = y
+        self.y = y.copy()
         self.n = logits.shape[0]
         return -log_probs[np.arange(self.n), y].mean()
 
