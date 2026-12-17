@@ -189,10 +189,16 @@ def save_checkpoint(path, model, config, extra=None):
 
 def load_checkpoint(path):
     """Returns (model, config, extra) with the weights already loaded."""
-    data = np.load(path, allow_pickle=False)
-    config = json.loads(str(data["__config__"]))
-    extra = json.loads(str(data["__extra__"]))
-    model = build_model(config)
-    model.load_state_dict({k: data[k] for k in data.files
-                           if not k.startswith("__")})
+    with np.load(path, allow_pickle=False) as data:
+        config = json.loads(str(data["__config__"]))
+        extra = json.loads(str(data["__extra__"]))
+        state = {k: data[k] for k in data.files if not k.startswith("__")}
+
+    # Older NPZ files already encode the precision of each parameter array.
+    # Building at the float32 default would silently narrow float64 weights.
+    dtypes = [arr.dtype for key, arr in state.items()
+              if ".p." in key and np.issubdtype(arr.dtype, np.floating)]
+    dtype = np.result_type(*dtypes) if dtypes else np.float32
+    model = build_model(config, dtype=dtype)
+    model.load_state_dict(state)
     return model, config, extra
