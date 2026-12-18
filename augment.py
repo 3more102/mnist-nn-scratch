@@ -37,6 +37,10 @@ def bilinear_sample(img, sy, sx, fill=0.0):
     """
     n, c, h, w = img.shape
     flat = img.reshape(n, c, h * w)
+    # Interpolation subtracts neighboring taps before applying weights.
+    # Small signed/unsigned image integers can wrap in those differences.
+    if np.issubdtype(img.dtype, np.integer):
+        flat = flat.astype(np.float64)
 
     y0 = np.floor(sy)
     x0 = np.floor(sx)
