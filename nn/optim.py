@@ -49,6 +49,10 @@ class Adam:
         self.params = list(params)
         self.lr = lr
         self.b1, self.b2 = betas
+        if not (0 <= self.b1 < 1 and 0 <= self.b2 < 1):
+            raise ValueError("Adam betas must lie in [0, 1).")
+        if not np.isfinite(eps) or eps <= 0:
+            raise ValueError("Adam epsilon must be finite and positive.")
         self.eps = eps
         self.weight_decay = weight_decay
         self.m = [np.zeros_like(p) for p, _ in self.params]
