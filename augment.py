@@ -67,13 +67,18 @@ class RandomAffine:
     scatter source pixels to non-integer destinations and leave holes in the
     result.
 
-    Because the sampled distribution is symmetric about the identity, sampling
-    the inverse map directly gives exactly the same family of output images as
-    sampling a forward map and inverting it — so no matrix inversion is needed.
+    We sample the inverse map directly; its scale range stays strictly
+    positive so the sampling transform does not collapse or flip the image.
     """
 
     def __init__(self, image_shape, rotation=10.0, translate=2.0, scale=0.1,
                  fill=0.0):
+        if not np.isfinite(rotation) or rotation < 0:
+            raise ValueError("rotation must be finite and nonnegative")
+        if not np.isfinite(translate) or translate < 0:
+            raise ValueError("translate must be finite and nonnegative")
+        if not np.isfinite(scale) or not 0 <= scale < 1:
+            raise ValueError("scale must be finite and in [0, 1)")
         self.c, self.h, self.w = image_shape
         self.rotation = np.deg2rad(rotation)   # degrees in, radians internally
         self.translate = translate             # pixels
