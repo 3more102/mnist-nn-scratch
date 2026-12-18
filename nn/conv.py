@@ -228,7 +228,7 @@ class MaxPool2d(Layer):
             v = x[:, :, :oh * self.kh, :ow * self.kw].reshape(
                 n, c, oh, self.kh, ow, self.kw)
             best = v[:, :, :, 0, :, 0].copy()
-            arg = np.zeros(best.shape, dtype=np.uint8)
+            arg = np.zeros(best.shape, dtype=np.min_scalar_type(self.kh * self.kw - 1))
             for k in range(1, self.kh * self.kw):
                 i, j = divmod(k, self.kw)
                 cand = v[:, :, :, i, :, j]
