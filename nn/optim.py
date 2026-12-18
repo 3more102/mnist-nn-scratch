@@ -78,6 +78,7 @@ class Adam:
         root_bc2 = np.sqrt(bc2)
         alpha = self.lr * root_bc2 / bc1
         ehat = self.eps * root_bc2
+        moment_scale = np.sqrt(1.0 - self.b2)
 
         for i, (p, g) in enumerate(self.params):
             if self.weight_decay:
@@ -93,8 +94,10 @@ class Adam:
             m += buf
 
             v *= self.b2
-            np.multiply(d, d, out=buf)
-            buf *= 1.0 - self.b2
+            # Scale before squaring: d**2 may overflow even when the
+            # weighted contribution to the second moment is representable.
+            np.multiply(d, moment_scale, out=buf)
+            np.square(buf, out=buf)
             v += buf
 
             np.sqrt(v, out=buf)
