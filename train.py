@@ -64,6 +64,8 @@ def parse_args():
     p.add_argument("--plot", action="store_true", help="save training curves")
 
     args = p.parse_args()
+    if args.batch_size < 1:
+        p.error("--batch-size must be positive")
     if args.epochs is None:
         args.epochs = 20 if args.arch == "mlp" else 8
     if args.out is None:
@@ -121,7 +123,15 @@ def main():
                                    alpha=args.elastic_alpha,
                                    sigma=args.elastic_sigma)
 
-    steps_per_epoch = int(np.ceil(len(d["x_train"]) / args.batch_size))
+    # Match the data iterator: dropped singleton batches do not update
+    # weights and must not consume a step of the learning-rate schedule.
+    min_batch = 2 if args.batchnorm else 1
+    full, remainder = divmod(len(d["x_train"]), args.batch_size)
+    steps_per_epoch = (full if args.batch_size >= min_batch else 0)
+    steps_per_epoch += int(remainder >= min_batch)
+    if steps_per_epoch == 0:
+        raise SystemExit("No training batches; increase the batch or training set size, "
+                         "or disable BatchNorm for a singleton batch.")
     schedule = CosineSchedule(args.lr, args.epochs * steps_per_epoch,
                               warmup_steps=args.warmup, min_lr=args.lr * 0.01)
 
@@ -140,10 +150,6 @@ def main():
         os.makedirs(out_dir, exist_ok=True)
     step = 0
     t0 = time.perf_counter()
-
-    # BatchNorm needs two samples to have a variance at all, so a trailing
-    # batch of one is dropped rather than silently contributing nothing.
-    min_batch = 2 if args.batchnorm else 1
 
     for epoch in range(1, args.epochs + 1):
         running_loss, seen, correct = 0.0, 0, 0
