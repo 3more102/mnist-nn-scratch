@@ -20,19 +20,20 @@ DEFAULT_CACHE = os.path.join(HERE, "data", "mnist.npz")
 
 
 def download(path=DEFAULT_CACHE):
-    """Fetch mnist.npz into `path` if it is not already there."""
-    if os.path.exists(path):
+    """Fetch mnist.npz into a string or path-like destination, if needed."""
+    target = os.fsdecode(path)
+    if os.path.exists(target):
         return path
 
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".part"
+    os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+    tmp = target + ".part"
     errors = []
     for url in MIRRORS:
         try:
             print(f"downloading MNIST from {url} ...")
             urllib.request.urlretrieve(url, tmp)
-            os.replace(tmp, path)
-            print(f"cached at {path} ({os.path.getsize(path) / 1e6:.1f} MB)")
+            os.replace(tmp, target)
+            print(f"cached at {path} ({os.path.getsize(target) / 1e6:.1f} MB)")
             return path
         except Exception as exc:                       # try the next mirror
             errors.append(f"{url}: {exc}")
