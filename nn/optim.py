@@ -105,7 +105,11 @@ class Adam:
 
 
 class CosineSchedule:
-    """Cosine decay from `base_lr` to `min_lr`, with a linear warmup.
+    """Zero-based cosine decay over the updates the training loop executes.
+
+    The last warmup update, or update zero without warmup, is the peak.
+    The final scheduled update reaches `min_lr` for runs of two or more
+    updates. A one-update run uses `base_lr`.
 
     Warmup matters more than it looks: at step 0 Adam's variance estimate is
     based on a single gradient, so a full-size step early can be wildly wrong.
@@ -125,8 +129,9 @@ class CosineSchedule:
     def __call__(self, step):
         if self.warmup_steps and step < self.warmup_steps:
             return self.base_lr * (step + 1) / self.warmup_steps
-        progress = (step - self.warmup_steps) / max(
-            1, self.total_steps - self.warmup_steps)
+        peak_step = max(0, self.warmup_steps - 1)
+        final_step = self.total_steps - 1
+        progress = (step - peak_step) / max(1, final_step - peak_step)
         progress = min(1.0, max(0.0, progress))
         cosine = 0.5 * (1.0 + np.cos(np.pi * progress))
         return self.min_lr + (self.base_lr - self.min_lr) * cosine
