@@ -35,6 +35,8 @@ class Sequential:
 
     def predict(self, x, batch_size=1000):
         """Argmax class ids, evaluated in eval mode and in chunks."""
+        if batch_size <= 0:
+            raise ValueError("batch_size must be positive")
         out = np.empty(x.shape[0], dtype=np.int64)
         for i in range(0, x.shape[0], batch_size):
             chunk = x[i:i + batch_size]
