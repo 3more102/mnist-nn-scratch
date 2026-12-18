@@ -70,6 +70,14 @@ def tta_probs(model, x, warp, rng, n_views, batch_size=1000):
 
 
 def confusion_matrix(y_true, y_pred, num_classes):
+    y_true, y_pred = np.asarray(y_true), np.asarray(y_pred)
+    if y_true.ndim != 1 or y_true.shape != y_pred.shape:
+        raise ValueError("Expected equally sized one-dimensional label arrays.")
+    for labels in (y_true, y_pred):
+        if not np.issubdtype(labels.dtype, np.integer):
+            raise ValueError("Expected integer labels.")
+        if np.any(labels < 0) or np.any(labels >= num_classes):
+            raise ValueError("Label outside the class range.")
     cm = np.zeros((num_classes, num_classes), dtype=np.int64)
     np.add.at(cm, (y_true, y_pred), 1)
     return cm
