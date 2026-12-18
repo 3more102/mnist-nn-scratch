@@ -110,7 +110,8 @@ def print_report(y_true, y_pred, num_classes):
         print(f"\nworst confusion: true {i} predicted as {j}, {off[i, j]} times")
 
 
-def save_error_grid(path, images, y_true, y_pred, conf, mean, std, limit=36):
+def save_error_grid(path, images, y_true, y_pred, conf, mean, std, limit=36, *,
+                    image_shape=(1, 28, 28)):
     """Grid of the mistakes the network was most confident about."""
     import matplotlib
     matplotlib.use("Agg")
@@ -121,21 +122,27 @@ def save_error_grid(path, images, y_true, y_pred, conf, mean, std, limit=36):
         print("no errors to plot")
         return
 
+    channels, height, width = image_shape
+    if channels != 1 or height <= 0 or width <= 0:
+        raise ValueError("error grid requires positive single-channel image geometry")
     cols = 6
     rows = int(np.ceil(len(order) / cols))
     fig, axes = plt.subplots(rows, cols, figsize=(cols * 1.6, rows * 1.75))
-    for ax in np.atleast_1d(axes).ravel():
-        ax.axis("off")
+    try:
+        for ax in np.atleast_1d(axes).ravel():
+            ax.axis("off")
 
-    for ax, idx in zip(np.atleast_1d(axes).ravel(), order):
-        img = images[idx] * std + mean          # undo normalisation for display
-        ax.imshow(img.reshape(28, 28), cmap="gray_r", vmin=0, vmax=1)
-        ax.set_title(f"{y_true[idx]}→{y_pred[idx]}  {conf[idx] * 100:.0f}%",
-                     fontsize=8)
+        for ax, idx in zip(np.atleast_1d(axes).ravel(), order):
+            img = images[idx] * std + mean          # undo normalisation for display
+            ax.imshow(img.reshape(height, width), cmap="gray_r", vmin=0, vmax=1)
+            ax.set_title(f"{y_true[idx]}→{y_pred[idx]}  {conf[idx] * 100:.0f}%",
+                         fontsize=8)
 
-    fig.suptitle("most confident mistakes (true → predicted)", fontsize=11)
-    fig.tight_layout()
-    fig.savefig(path, dpi=140)
+        fig.suptitle("most confident mistakes (true → predicted)", fontsize=11)
+        fig.tight_layout()
+        fig.savefig(path, dpi=140)
+    finally:
+        plt.close(fig)
     print(f"error grid: {path}")
 
 
@@ -210,7 +217,8 @@ def main():
                 if args.errors_png == "auto" else args.errors_png)
         wrong = np.where(y_pred != y)[0]
         save_error_grid(path, x[wrong], y[wrong], y_pred[wrong],
-                        probs[wrong].max(axis=1), d["mean"], d["std"])
+                        probs[wrong].max(axis=1), d["mean"], d["std"],
+                        image_shape=d["image_shape"])
 
 
 if __name__ == "__main__":
