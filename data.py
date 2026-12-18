@@ -56,6 +56,19 @@ def load(path=DEFAULT_CACHE, val_size=5000, seed=0, flatten=True,
     x_train_full, y_train_full = raw["x_train"], raw["y_train"]
     x_test, y_test = raw["x_test"], raw["y_test"]
 
+    # Do not silently discard extra labels or reinterpret a swapped image
+    # shape as the training geometry just because the pixel counts match.
+    for name, images, labels in (("train", x_train_full, y_train_full),
+                                 ("test", x_test, y_test)):
+        if images.ndim != 3:
+            raise ValueError(f"{name} images must have shape (N, H, W)")
+        if labels.ndim != 1:
+            raise ValueError(f"{name} labels must be one-dimensional")
+        if len(images) != len(labels):
+            raise ValueError(f"{name} image and label counts must match")
+    if x_test.shape[1:] != x_train_full.shape[1:]:
+        raise ValueError("test image geometry must match train image geometry")
+
     # Shuffle before carving off a validation set — the raw file is not
     # guaranteed to be class-balanced at the tail.
     rng = np.random.default_rng(seed)
