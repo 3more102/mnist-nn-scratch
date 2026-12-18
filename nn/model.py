@@ -1,6 +1,8 @@
 """The Sequential container plus the MLP factory and checkpoint I/O."""
 
 import json
+import os
+import tempfile
 
 import numpy as np
 
@@ -183,7 +185,21 @@ def save_checkpoint(path, model, config, extra=None):
     payload = dict(model.state_dict())
     payload["__config__"] = np.array(json.dumps(config))
     payload["__extra__"] = np.array(json.dumps(extra or {}))
-    np.savez(path, **payload)
+    # Only replace a prior checkpoint after a same-directory write closes.
+    scratch = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=os.path.dirname(path) or ".",
+                                         prefix=".checkpoint-", delete=False) as stream:
+            scratch = stream.name
+            np.savez(stream, **payload)
+        os.replace(scratch, path)
+        scratch = None
+    finally:
+        if scratch is not None:
+            try:
+                os.unlink(scratch)
+            except OSError:
+                pass
     return path
 
 
