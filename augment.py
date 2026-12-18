@@ -140,9 +140,9 @@ class ElasticDistort:
         # sigma divides the kernel exponent, so 0 produces an all-NaN kernel,
         # an all-NaN normalisation constant, and silently NaN images — the
         # loss then goes NaN with nothing pointing back to here.
-        if not sigma > 0:
+        if not np.isfinite(sigma) or sigma <= 0:
             raise ValueError(f"sigma must be > 0, got {sigma}")
-        if alpha < 0:
+        if not np.isfinite(alpha) or alpha < 0:
             raise ValueError(f"alpha must be >= 0, got {alpha}")
         self.c, self.h, self.w = image_shape
         self.alpha = alpha                     # RMS displacement, pixels
@@ -205,8 +205,8 @@ class ElasticDistort:
         dy = self._smooth(noise[0]) * scale
         dx = self._smooth(noise[1]) * scale
 
-        sy = (self.gy + dy).reshape(n, -1)
-        sx = (self.gx + dx).reshape(n, -1)
+        sy = (self.gy + dy).reshape(n, self.h * self.w)
+        sx = (self.gx + dx).reshape(n, self.h * self.w)
         return bilinear_sample(img, sy, sx, self.fill).reshape(shape_in)
 
     def __repr__(self):
