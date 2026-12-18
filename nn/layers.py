@@ -196,6 +196,9 @@ class BatchNorm1d(Layer):
         return (1, -1) + (1,) * (x.ndim - 2)
 
     def forward(self, x, training=True):
+        if x.ndim < 2 or x.shape[1] != self.features:
+            raise ValueError(f"{type(self).__name__}: expected feature axis 1 to "
+                             f"have {self.features} entries; got shape {x.shape}")
         axes, bshape = self._axes(x), self._bshape(x)
         # Samples per feature: N for 2-D, N*H*W for NCHW.
         self.n = x.size // x.shape[1]
