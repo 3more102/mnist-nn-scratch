@@ -52,9 +52,13 @@ def load(path=DEFAULT_CACHE, val_size=5000, seed=0, flatten=True,
     borrowing them would flatter the reported accuracy.
     """
     download(path)
-    raw = np.load(path)
-    x_train_full, y_train_full = raw["x_train"], raw["y_train"]
-    x_test, y_test = raw["x_test"], raw["y_test"]
+    with np.load(path) as raw:
+        x_train_full, y_train_full = raw["x_train"], raw["y_train"]
+        x_test, y_test = raw["x_test"], raw["y_test"]
+    if (isinstance(val_size, (bool, np.bool_))
+            or not isinstance(val_size, (int, np.integer))
+            or not 0 <= val_size < len(x_train_full)):
+        raise ValueError("val_size must be a nonnegative integer smaller than the training set")
 
     # Shuffle before carving off a validation set — the raw file is not
     # guaranteed to be class-balanced at the tail.
@@ -85,8 +89,12 @@ def load(path=DEFAULT_CACHE, val_size=5000, seed=0, flatten=True,
 
     x_train, x_val, x_test = prep(x_train), prep(x_val), prep(x_test)
 
+    if not x_train.size or x_train.min() == x_train.max():
+        raise ValueError("Normalization requires a positive finite training standard deviation")
     mean = x_train.mean()
     std = x_train.std()
+    if not np.isfinite(mean) or not np.isfinite(std) or std <= 0:
+        raise ValueError("Normalization requires a positive finite training standard deviation")
     x_train = (x_train - mean) / std
     x_val = (x_val - mean) / std
     x_test = (x_test - mean) / std
