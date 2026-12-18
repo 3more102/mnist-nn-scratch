@@ -17,6 +17,10 @@ class SoftmaxCrossEntropy:
 
     def forward(self, logits, y):
         """logits: (N, C) float.  y: (N,) int labels.  Returns mean loss."""
+        # A finite half-precision input can have a difference larger than
+        # the half-precision maximum. Widen before both the shift and exp.
+        if logits.dtype == np.float16:
+            logits = logits.astype(np.float32)
         z = logits - logits.max(axis=1, keepdims=True)   # shift: exp never overflows
         log_probs = z - np.log(np.exp(z).sum(axis=1, keepdims=True))
 
