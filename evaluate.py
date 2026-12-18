@@ -38,7 +38,10 @@ def parse_args():
     p.add_argument("--tta-elastic", action="store_true",
                    help="include elastic distortion in the TTA views")
     p.add_argument("--seed", type=int, default=0)
-    return p.parse_args()
+    args = p.parse_args()
+    if args.tta < 0:
+        p.error("--tta must be a nonnegative view count")
+    return args
 
 
 def predict_probs(model, x, batch_size=1000):
@@ -63,6 +66,8 @@ def tta_probs(model, x, warp, rng, n_views, batch_size=1000):
     view that is confidently wrong drag the whole ensemble with it — the
     arithmetic mean of probabilities lets the other views outvote it.
     """
+    if n_views < 0:
+        raise ValueError("n_views must be a nonnegative view count")
     total = predict_probs(model, x, batch_size)
     for _ in range(n_views):
         total = total + predict_probs(model, warp(x, rng), batch_size)
