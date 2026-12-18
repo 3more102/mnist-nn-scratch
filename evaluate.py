@@ -167,6 +167,11 @@ def main():
     d = data.load(seed=split_seed, val_size=split_val,
                   flatten=config.get("arch", "mlp") == "mlp")
     x, y = d[f"x_{args.split}"], d[f"y_{args.split}"]
+    if not len(x):
+        if args.split == "val":
+            raise SystemExit("Validation split is empty. Use --split test or train a "
+                             "new checkpoint with a positive --val-size.")
+        raise SystemExit(f"The selected {args.split} split is empty.")
 
     # Older checkpoints predate seed/val_size but do carry mean/std, so the
     # reconstruction can still be checked against what training actually used.
