@@ -59,11 +59,22 @@ class Sequential:
         return state
 
     def load_state_dict(self, state):
+        updates = []
         for i, layer in enumerate(self.layers):
-            for name in layer.params:
-                layer.params[name][...] = state[f"{i}.p.{name}"]
-            for name in layer.buffers:
-                layer.buffers[name][...] = state[f"{i}.b.{name}"]
+            for kind, arrays in (("p", layer.params), ("b", layer.buffers)):
+                for name, target in arrays.items():
+                    key = f"{i}.{kind}.{name}"
+                    source = np.asarray(state[key])
+                    if source.shape != target.shape:
+                        raise ValueError(
+                            f"Checkpoint array {key} has shape {source.shape}, "
+                            f"expected {target.shape}")
+                    updates.append((target, source))
+
+        # Reject missing or incompatible shapes before touching live state.
+        # Keep array identities so existing optimizers still hold the weights.
+        for target, source in updates:
+            target[...] = source
 
     def __repr__(self):
         inner = "\n  ".join(repr(l) for l in self.layers)
