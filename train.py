@@ -175,7 +175,7 @@ def main():
         # history is written out at the end of the run.
         history["train_loss"].append(float(train_loss))
         history["train_acc"].append(float(train_acc))
-        history["val_acc"].append(float(val_acc))
+        history["val_acc"].append(float(val_acc) if args.val_size else None)
         history["lr"].append(float(opt.lr))
 
         # With no validation split there is nothing to select on, so fall back
@@ -188,10 +188,11 @@ def main():
         marker = ""
         if score > best_val:
             best_val, best_epoch = score, epoch
-            save_checkpoint(args.out, model, config,
-                            extra={"epoch": epoch, "val_acc": val_acc,
-                                   "mean": d["mean"], "std": d["std"],
-                                   "seed": args.seed, "val_size": args.val_size})
+            extra = {"epoch": epoch, "mean": d["mean"], "std": d["std"],
+                     "seed": args.seed, "val_size": args.val_size}
+            if args.val_size:
+                extra["val_acc"] = val_acc
+            save_checkpoint(args.out, model, config, extra=extra)
             marker = "  <- best, saved"
 
         # flush: stdout is block-buffered when redirected to a file or pipe, so
@@ -224,7 +225,7 @@ def main():
     with open(history_path, "w") as fh:
         json.dump({"args": vars(args), "config": config, "history": history,
                    "best_val": best_val, "best_epoch": best_epoch,
-                   "test_acc": test_acc}, fh, indent=2)
+                   "test_acc": test_acc}, fh, indent=2, allow_nan=False)
 
     if args.plot:
         plot_curves(history, os.path.splitext(args.out)[0] + "_curves.png")
@@ -244,7 +245,8 @@ def plot_curves(history, path):
     ax1.grid(alpha=0.3)
 
     ax2.plot(epochs, [a * 100 for a in history["train_acc"]], label="train")
-    ax2.plot(epochs, [a * 100 for a in history["val_acc"]], label="val")
+    if any(a is not None for a in history["val_acc"]):
+        ax2.plot(epochs, np.asarray(history["val_acc"], dtype=float) * 100, label="val")
     ax2.set_xlabel("epoch")
     ax2.set_ylabel("accuracy (%)")
     ax2.legend()
