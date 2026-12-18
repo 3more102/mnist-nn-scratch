@@ -164,16 +164,24 @@ def main():
     # split with constants the network was never trained under.
     split_seed = int(extra["seed"]) if "seed" in extra else args.seed
     split_val = int(extra["val_size"]) if "val_size" in extra else 5000
-    d = data.load(seed=split_seed, val_size=split_val,
-                  flatten=config.get("arch", "mlp") == "mlp")
+    normalization = None
+    if "mean" in extra and "std" in extra:
+        # Standardise the clean input, augmentation fill and plot inverse
+        # transform with the same statistics the model saw during training.
+        normalization = (extra["mean"], extra["std"])
+    try:
+        d = data.load(seed=split_seed, val_size=split_val,
+                      flatten=config.get("arch", "mlp") == "mlp",
+                      normalization=normalization)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise SystemExit(str(exc)) from exc
     x, y = d[f"x_{args.split}"], d[f"y_{args.split}"]
 
-    # Older checkpoints predate seed/val_size but do carry mean/std, so the
-    # reconstruction can still be checked against what training actually used.
-    if "mean" in extra and abs(extra["mean"] - d["mean"]) > 1e-6:
-        print(f"WARNING: this split normalises to mean {d['mean']:.7f}, but "
-              f"the checkpoint was trained at {extra['mean']:.7f} — the split "
-              f"could not be reconstructed, so these numbers are not exact.")
+    if args.split != "test" and ("seed" not in extra or "val_size" not in extra):
+        print("WARNING: checkpoint lacks split metadata; membership may differ from training.")
+    if normalization is None and "mean" in extra and abs(extra["mean"] - d["mean"]) > 1e-6:
+        print("WARNING: checkpoint lacks complete normalization metadata; "
+              "using statistics from the reconstructed training split.")
 
     probs = predict_probs(model, x)
     y_pred = probs.argmax(axis=1)

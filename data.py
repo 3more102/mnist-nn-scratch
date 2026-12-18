@@ -43,13 +43,14 @@ def download(path=DEFAULT_CACHE):
 
 
 def load(path=DEFAULT_CACHE, val_size=5000, seed=0, flatten=True,
-         dtype=np.float32):
+         dtype=np.float32, *, normalization=None):
     """Return a dict of train / val / test splits, normalised.
 
     Pixels are scaled to [0, 1] then standardised with the *training* mean and
     std.  Using the training statistics on val and test is deliberate: at
     inference time you do not get to see the test set's statistics, so
-    borrowing them would flatter the reported accuracy.
+    borrowing them would flatter the reported accuracy. Pass the fitted
+    (mean, std) as `normalization` to reuse a checkpoint's scaling.
     """
     download(path)
     raw = np.load(path)
@@ -85,8 +86,13 @@ def load(path=DEFAULT_CACHE, val_size=5000, seed=0, flatten=True,
 
     x_train, x_val, x_test = prep(x_train), prep(x_val), prep(x_test)
 
-    mean = x_train.mean()
-    std = x_train.std()
+    if normalization is None:
+        mean, std = x_train.mean(), x_train.std()
+    else:
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            mean, std = (np.dtype(dtype).type(v) for v in normalization)
+        if not (np.isfinite(mean) and np.isfinite(std) and std > 0):
+            raise ValueError("checkpoint normalization needs a finite mean and positive finite std")
     x_train = (x_train - mean) / std
     x_val = (x_val - mean) / std
     x_test = (x_test - mean) / std
