@@ -7,7 +7,8 @@
 Model selection is done on the validation split; the test set is touched once,
 at the very end, using the best-validation checkpoint.  Peeking at test between
 epochs and keeping the best one is the classic way to report a number you
-cannot reproduce.
+cannot reproduce. With --val-size 0, each epoch instead ranks its endpoint
+on clean training inputs in inference mode. That score is not validation.
 """
 
 import argparse
@@ -178,12 +179,11 @@ def main():
         history["val_acc"].append(float(val_acc))
         history["lr"].append(float(opt.lr))
 
-        # With no validation split there is nothing to select on, so fall back
-        # to training accuracy.  Selecting on val_acc there would compare
-        # against NaN, which loses every comparison — no checkpoint would ever
-        # be written and the reload below would report a *previous* run's
-        # weights as this run's result.
-        score = train_acc if not args.val_size else val_acc
+        # Rank the weights that will actually be saved. The online training
+        # metric mixes intermediate weights, dropout and possibly augmentation.
+        # Without validation, use the final model on clean training inputs.
+        score = (val_acc if args.val_size else
+                 accuracy(model, d["x_train"], d["y_train"]))
 
         marker = ""
         if score > best_val:
