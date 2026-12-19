@@ -19,7 +19,7 @@ def _pair(v):
     return (v, v) if isinstance(v, int) else tuple(v)
 
 
-def _scalar_stride(stride, kh, kw, where):
+def _scalar_stride(stride, where):
     """Collapse a stride to the single scalar `im2col` can actually apply.
 
     `im2col` carries one stride for both axes, so an asymmetric window is not
@@ -31,11 +31,6 @@ def _scalar_stride(stride, kh, kw, where):
     sh, sw = _pair(stride)
     if sh != sw:
         raise ValueError(f"{where}: stride must be square, got {(sh, sw)}")
-    if kh != kw and sh == kh:
-        raise ValueError(
-            f"{where}: a non-square {kh}x{kw} kernel needs an explicit square "
-            f"stride; the default would stride both axes by {kh} and skip "
-            f"input along the width")
     return sh
 
 
@@ -195,7 +190,9 @@ class Conv2d(Layer):
 
 
 class MaxPool2d(Layer):
-    """Max over each (kernel x kernel) window, per channel.
+    """Max over each (kh, kw) window, per channel.
+
+    Rectangular kernels require an explicit square stride.
 
     No padding option on purpose: im2col pads with zeros, and zero is not a
     neutral element for max — on an all-negative feature map the padding would
@@ -207,7 +204,7 @@ class MaxPool2d(Layer):
         self.kh, self.kw = _pair(kernel_size)
         self.stride = _scalar_stride(
             (self.kh, self.kw) if stride is None else stride,
-            self.kh, self.kw, "MaxPool2d")
+            "MaxPool2d")
         # Non-overlapping windows tile the image exactly, which a reshape can
         # express as a view — no im2col copy needed.  Overlapping windows
         # (stride < kernel) still need the general path.
