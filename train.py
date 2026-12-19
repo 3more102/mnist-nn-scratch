@@ -64,6 +64,8 @@ def parse_args():
     p.add_argument("--plot", action="store_true", help="save training curves")
 
     args = p.parse_args()
+    if not np.isfinite(args.lr):
+        p.error("--lr must be finite")
     if args.epochs is None:
         args.epochs = 20 if args.arch == "mlp" else 8
     if args.out is None:
