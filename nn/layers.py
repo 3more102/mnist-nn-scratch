@@ -198,10 +198,10 @@ class BatchNorm1d(Layer):
     def forward(self, x, training=True):
         axes, bshape = self._axes(x), self._bshape(x)
         # Samples per feature: N for 2-D, N*H*W for NCHW.
-        self.n = x.size // x.shape[1]
+        n = x.size // x.shape[1]
 
         if training:
-            if self.n < 2:
+            if n < 2:
                 # A single sample has zero variance, so xhat is 0, the output
                 # is a constant beta, and dx below comes out identically zero —
                 # the batch trains nothing upstream while dragging running_var
@@ -209,7 +209,7 @@ class BatchNorm1d(Layer):
                 # Silent in every one of those ways, so refuse it instead.
                 raise ValueError(
                     f"{type(self).__name__} needs at least 2 samples in "
-                    f"training mode, got {self.n}; drop the last batch or "
+                    f"training mode, got {n}; drop the last batch or "
                     f"choose a batch size that does not leave a remainder of 1")
             mu = x.mean(axis=axes)
             # Centre once and take the variance from that, rather than letting
@@ -229,6 +229,7 @@ class BatchNorm1d(Layer):
 
         # backward's formula is only the derivative of the *batch-statistic*
         # path, so it needs to know which branch produced the cache.
+        self.n = n
         self.trained_forward = training
         self.std = np.sqrt(var + self.eps)
         xhat = xc / self.std.reshape(bshape)
