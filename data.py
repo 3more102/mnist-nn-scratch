@@ -56,6 +56,14 @@ def load(path=DEFAULT_CACHE, val_size=5000, seed=0, flatten=True,
     x_train_full, y_train_full = raw["x_train"], raw["y_train"]
     x_test, y_test = raw["x_test"], raw["y_test"]
 
+    # Converting labels to int64 below must not invent a class ID by
+    # truncating a fractional label or wrapping an unsigned value.
+    for name, labels in (("train", y_train_full), ("test", y_test)):
+        if (not np.issubdtype(labels.dtype, np.integer)
+                or (labels.size and (int(labels.min()) < 0
+                                     or int(labels.max()) > np.iinfo(np.int64).max))):
+            raise ValueError(f"{name} labels must have nonnegative int64 class IDs")
+
     # Shuffle before carving off a validation set — the raw file is not
     # guaranteed to be class-balanced at the tail.
     rng = np.random.default_rng(seed)
