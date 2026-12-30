@@ -40,7 +40,12 @@ def _scalar_stride(stride, kh, kw, where):
 
 
 def out_size(size, kernel, stride, pad):
-    return (size + 2 * pad - kernel) // stride + 1
+    result = (size + 2 * pad - kernel) // stride + 1
+    if result <= 0:
+        raise ValueError(
+            f"no spatial output: input size {size}, kernel {kernel}, "
+            f"stride {stride}, padding {pad}")
+    return result
 
 
 def im2col(x, kh, kw, stride, pad):
@@ -224,7 +229,8 @@ class MaxPool2d(Layer):
             # strided view, so the max is a few passes over views rather than
             # a materialised (N*C*OH*OW, kh*kw) matrix plus a reduction over
             # its short axis, which NumPy cannot vectorise well.
-            oh, ow = h // self.kh, w // self.kw
+            oh = out_size(h, self.kh, self.stride, 0)
+            ow = out_size(w, self.kw, self.stride, 0)
             v = x[:, :, :oh * self.kh, :ow * self.kw].reshape(
                 n, c, oh, self.kh, ow, self.kw)
             best = v[:, :, :, 0, :, 0].copy()
