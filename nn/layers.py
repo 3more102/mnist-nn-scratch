@@ -47,7 +47,9 @@ class Layer:
 class Dense(Layer):
     """Fully connected: y = x @ W + b.
 
-    Gradients are summed over the batch, not averaged.  The 1/N lands in the
+    The last axis contains features; any preceding sample axes are
+    preserved by forward and input gradients. Parameter gradients are summed
+    over all samples, not averaged. The 1/N lands in the
     loss's backward pass instead, so exactly one place divides by the batch
     size.
     """
@@ -89,9 +91,16 @@ class Dense(Layer):
         return out + self.params["b"] if self.bias else out
 
     def backward(self, dout):
-        self.grads["W"][...] = self.x.T @ dout
+        expected = self.x.shape[:-1] + (self.out_features,)
+        if dout.shape != expected:
+            raise ValueError(f"Dense gradient shape must be {expected}, got {dout.shape}")
+        # Flatten sample axes only: the vector case is one sample, and a
+        # zero-length sample axis contributes zero to both parameter gradients.
+        samples = self.x.reshape(-1, self.in_features)
+        grads = dout.reshape(-1, self.out_features)
+        self.grads["W"][...] = samples.T @ grads
         if self.bias:
-            self.grads["b"][...] = dout.sum(axis=0)
+            self.grads["b"][...] = grads.sum(axis=0)
         return dout @ self.params["W"].T
 
     def __repr__(self):
