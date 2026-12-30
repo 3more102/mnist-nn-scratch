@@ -59,6 +59,18 @@ def bilinear_sample(img, sy, sx, fill=0.0):
     return (top + (bot - top) * fy).astype(img.dtype)
 
 
+def _as_images(x, c, h, w):
+    """Interpret only the two documented batch layouts, without guessing axes."""
+    if x.ndim == 2 and x.shape[1] == c * h * w:
+        return x.reshape(x.shape[0], c, h, w)
+    if x.ndim == 4 and x.shape[1:] == (c, h, w):
+        return x
+    raise ValueError(
+        f"augmentation input geometry must be (N, {c * h * w}) or "
+        f"(N, {c}, {h}, {w}), got {x.shape}"
+    )
+
+
 class RandomAffine:
     """Per-image random rotation, translation and scale.
 
@@ -91,8 +103,8 @@ class RandomAffine:
     def __call__(self, x, rng):
         """Augment a batch.  Accepts flat (N, C*H*W) or NCHW, returns the same."""
         shape_in = x.shape
-        n = shape_in[0]
-        img = x.reshape(n, self.c, self.h, self.w)
+        img = _as_images(x, self.c, self.h, self.w)
+        n = img.shape[0]
 
         theta = rng.uniform(-self.rotation, self.rotation, n).astype(np.float32)
         s = rng.uniform(1.0 - self.scale, 1.0 + self.scale, n).astype(np.float32)
@@ -194,8 +206,8 @@ class ElasticDistort:
 
     def __call__(self, x, rng):
         shape_in = x.shape
-        n = shape_in[0]
-        img = x.reshape(n, self.c, self.h, self.w)
+        img = _as_images(x, self.c, self.h, self.w)
+        n = img.shape[0]
 
         # Zero-padding in `_smooth` tapers the field towards the frame edge, so
         # the border moves less than the centre.  That suits centred digits:
