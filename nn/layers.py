@@ -166,6 +166,13 @@ class BatchNorm1d(Layer):
 
     def __init__(self, features, momentum=0.9, eps=1e-5, dtype=np.float32):
         super().__init__()
+        # The running moments are a convex combination of their previous
+        # values and the new batch. A coefficient outside [0, 1] can create
+        # negative running variance; nonpositive epsilon can divide by zero.
+        if not np.isfinite(momentum) or not 0.0 <= momentum <= 1.0:
+            raise ValueError("momentum must be finite and in [0, 1]")
+        if not np.isfinite(eps) or not eps > 0.0:
+            raise ValueError("eps must be finite and positive")
         gamma = np.ones(features, dtype=dtype)
         beta = np.zeros(features, dtype=dtype)
         self.params = {"gamma": gamma, "beta": beta}
